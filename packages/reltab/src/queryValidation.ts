@@ -204,6 +204,9 @@ const checkValExp = (
       break;
     case "CastExp":
       checkColumnType(v.asType, path + ".asType");
+      if (v.safe !== undefined && typeof v.safe !== "boolean") {
+        fail(path + ".safe", "expected a boolean");
+      }
       checkValExp(v.subExp, path + ".subExp", depth + 1);
       break;
     case "AsString":

@@ -231,10 +231,23 @@ const filterQueryToSql = (
 
   const subSel = sqsql.selectStmts[0];
   let retSel: SQLSelectAST;
+  // MUC: WHERE is evaluated against the FROM columns, not the select list.
+  // Only merge the filter into the sub-select when every output column is
+  // the source column passed through unchanged; otherwise (e.g. a column
+  // re-typed with CAST and renamed back to its own name) the condition would
+  // test the original column instead of the converted one.
+  const passThrough = _.every(
+    subSel.selectCols,
+    (sc) =>
+      sc.colExp.expType === "ColRef" &&
+      sc.colExp.tblAlias == null &&
+      (sc.as === undefined || sc.as === sc.colExp.colName)
+  );
   if (
     sqsql.selectStmts.length === 1 &&
     subSel.where === undefined &&
-    subSel.groupBy.length === 0
+    subSel.groupBy.length === 0 &&
+    passThrough
   ) {
     retSel = _.defaults(
       {

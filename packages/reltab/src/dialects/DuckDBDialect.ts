@@ -101,6 +101,20 @@ const timestampTZCT = new ColumnType(
   createTimestampStringRenderer()
 );
 
+// a time of day ("13:45:00"); upstream mapped TIME to TIMESTAMP, which showed
+// the wrong type name and offered a date range filter for it
+const timeCT = new ColumnType("TIME", "timestamp", {
+  stringRender: (val: any) => {
+    if (val == null) {
+      return "";
+    }
+    if (isDuckDBStringRenderer(val)) {
+      return val.toDuckDBString();
+    }
+    return String(val);
+  },
+});
+
 const dateCT = new ColumnType(
   "DATE",
   "timestamp",
@@ -131,6 +145,7 @@ export class DuckDBDialectClass extends BaseSQLDialect {
   readonly dialectName: string = "duckdb";
   readonly requireSubqueryAlias: boolean = false;
   readonly allowNonConstExtend: boolean = true;
+  readonly tryCastSupported: boolean = true;
   readonly coreColumnTypes: CoreColumnTypes = {
     integer: intCT,
     real: realCT,
@@ -154,7 +169,7 @@ export class DuckDBDialectClass extends BaseSQLDialect {
     SMALLINT: intCT,
     TINYINT: intCT,
     TEXT: textCT,
-    TIME: timestampCT,
+    TIME: timeCT,
     "TIME WITH TIME ZONE": timestampWithTimeZoneCT,
     TIMESTAMP: timestampCT,
     TIMESTAMPTZ: timestampTZCT,
@@ -168,6 +183,20 @@ export class DuckDBDialectClass extends BaseSQLDialect {
     UTINYINT: intCT,
     VARCHAR: textCT,
   };
+
+  /**
+   * DuckDB string literals follow the SQL standard: the only escape is a
+   * doubled single quote, and backslash has no special meaning. (The generic
+   * sqlEscapeString also turns `"` into `""` and line breaks into `\n`, which
+   * DuckDB keeps literally, so such values could never match a filter.)
+   * A NUL character cannot be part of a DuckDB query text and is refused.
+   */
+  stringLiteral(s: string): string {
+    if (s.indexOf("\0") >= 0) {
+      throw new Error("string constant contains a NUL character");
+    }
+    return "'" + s.replace(/'/g, "''") + "'";
+  }
 
   static getInstance(): DuckDBDialectClass {
     if (!DuckDBDialectClass.instance) {

@@ -13,6 +13,11 @@ export interface SQLDialect {
   readonly requireSubqueryAlias: boolean;
   readonly allowNonConstExtend: boolean;
   quoteCol(cid: string): string;
+  /** Optional dialect-specific string literal (quotes included). Dialects
+   * without it use the generic sqlEscapeString. */
+  stringLiteral?(s: string): string;
+  /** true if the dialect has TRY_CAST (used for CastExp with safe: true) */
+  readonly tryCastSupported?: boolean;
   ppAggNull(aggStr: string, subExpStr: string, expType: ColumnType): string;
 
   queryToSql(

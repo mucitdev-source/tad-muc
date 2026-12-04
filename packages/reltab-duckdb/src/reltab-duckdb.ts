@@ -66,11 +66,20 @@ class ConnectionPool {
   }
 }
 
-const parsePercentage = (s: string | undefined): number | null => {
-  if (s != undefined && s.endsWith("%")) {
+/**
+ * SUMMARIZE's null_percentage: older DuckDB returns a string such as
+ * "12.5%"; newer DuckDB returns a DECIMAL (a JS number, e.g. 12.5).
+ * Both mean percent; returned as a fraction (0.125).
+ */
+export const parsePercentage = (s: unknown): number | null => {
+  if (typeof s === "number" || typeof s === "bigint") {
+    const n = Number(s);
+    return Number.isFinite(n) ? n / 100.0 : null;
+  }
+  if (typeof s === "string" && s.endsWith("%")) {
     const noPct = s.replace(/%$/, "");
     const ret = Number.parseFloat(noPct) / 100.0;
-    return ret;
+    return Number.isFinite(ret) ? ret : null;
   }
   return null;
 };
@@ -154,7 +163,7 @@ export function columnStatsFromSummarize(
       const maxVal = Number.parseFloat(row.max as string);
       const approxUnique = Number.parseInt(row.approx_unique as string);
       const count = Number.parseInt(row.count as string);
-      const pctNull = parsePercentage(row.null_percentage as string);
+      const pctNull = parsePercentage(row.null_percentage);
       const columnStats: NumericSummaryStats = {
         statsType: "numeric",
         min: minVal,

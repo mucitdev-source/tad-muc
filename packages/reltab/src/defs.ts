@@ -47,13 +47,18 @@ interface CastExp {
   expType: "CastExp";
   subExp: ValExp;
   asType: ColumnType;
+  /** values that cannot be converted become NULL (TRY_CAST) instead of an error */
+  safe?: boolean;
 }
 
-export const cast = (subExp: ValExp, asType: ColumnType): CastExp => ({
-  expType: "CastExp",
-  subExp,
-  asType,
-});
+export const cast = (
+  subExp: ValExp,
+  asType: ColumnType,
+  safe?: boolean
+): CastExp =>
+  safe
+    ? { expType: "CastExp", subExp, asType, safe: true }
+    : { expType: "CastExp", subExp, asType };
 
 export type BinValOp = "+" | "-" | "*" | "/";
 
@@ -178,6 +183,10 @@ export const sqlEscapeString = (inStr: string): string => {
   return ["'", outStr, "'"].join("");
 };
 
+/** A quoted string literal for `dialect` (always quoted and escaped). */
+export const sqlStringLiteral = (dialect: SQLDialect, s: string): string =>
+  dialect.stringLiteral ? dialect.stringLiteral(s) : sqlEscapeString(s);
+
 export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
   let ret: string;
   switch (vexp.expType) {
@@ -186,7 +195,7 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
         vexp.val == null
           ? "null"
           : typeof vexp.val === "string"
-          ? sqlEscapeString(vexp.val)
+          ? sqlStringLiteral(dialect, vexp.val)
           : vexp.val.toString();
       break;
     case "ColRef":
@@ -203,7 +212,7 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
       ret = vexp.toSqlStr(dialect);
       break;
     case "CastExp":
-      ret = `CAST(${valExpToSqlStr(dialect, vexp.subExp)} AS ${
+      ret = `${vexp.safe && dialect.tryCastSupported ? "TRY_CAST" : "CAST"}(${valExpToSqlStr(dialect, vexp.subExp)} AS ${
         vexp.asType.sqlTypeName
       })`;
       break;

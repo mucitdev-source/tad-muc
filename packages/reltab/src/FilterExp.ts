@@ -18,7 +18,7 @@
  */
 
 import { SQLDialect } from "./dialect";
-import { ValExp, sqlEscapeString } from "./defs";
+import { ValExp, sqlStringLiteral } from "./defs";
 import { deserializeValExp, valExpToSqlStr } from "./defs";
 import { ColumnType } from "./ColumnType";
 
@@ -119,7 +119,7 @@ const textOpToSqlWhere = (
 
   if (op === "IN" || op === "NOTIN") {
     const inVals: Array<string> = rhs.val as any;
-    const inStr = inVals.map(sqlEscapeString).join(", ");
+    const inStr = inVals.map((v) => sqlStringLiteral(dialect, v)).join(", ");
     ret = valExpToSqlStr(dialect, lhs) + " " + negStr + "IN (" + inStr + ")";
   } else {
     // assume match operator:
@@ -151,7 +151,7 @@ const textOpToSqlWhere = (
       " " +
       negStr +
       "ILIKE " +
-      sqlEscapeString(matchStr);
+      sqlStringLiteral(dialect, matchStr);
   }
 
   return ret;
@@ -217,7 +217,13 @@ export type RelExp = BinRelExp | UnaryRelExp;
 export type SubExp = RelExp | FilterExp;
 export type BoolOp = "AND" | "OR";
 
-const deserializeRelExp = (jsExp: any): RelExp => {
+const deserializeRelExp = (jsExp: any): SubExp => {
+  // Nested groups, e.g. a column filter "(c IN (...) OR c IS NULL)".
+  // Previously these were silently turned into a broken BinRelExp when a
+  // .tad workspace was opened.
+  if (jsExp.expType === "FilterExp") {
+    return FilterExp.deserialize(jsExp);
+  }
   if (jsExp.expType === "UnaryRelExp") {
     const arg = deserializeValExp(jsExp.arg);
     return new UnaryRelExp(jsExp.op, arg);

@@ -205,7 +205,7 @@ const reviverMap = {
   UnaryRelExp: (v: any) => new UnaryRelExp(v.op, v.arg),
   FilterExp: (v: any) => new FilterExp(v.op, v.opArgs),
   QueryExp: (v: any) => new QueryExp(v._rep),
-  CastExp: (v: any) => cast(v.subExp, v.asType),
+  CastExp: (v: any) => cast(v.subExp, v.asType, v.safe === true),
   BinValExp: (v: any) => new BinValExp(v.op, v.lhs, v.rhs),
   UnaryValExp: (v: any) => new UnaryValExp(v.op, v.arg),
 };
