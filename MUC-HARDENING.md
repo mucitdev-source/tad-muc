@@ -81,6 +81,22 @@ Dokumen ini mencatat seluruh perubahan keamanan pada fork internal Tad sebelum a
 | H26 | Binary DuckDB N-API bawaan dipaketkan tanpa rebuild (`"npmRebuild": false`), sehingga build di Windows tidak membutuhkan compiler C++ | `package.json` |
 | H27 | Identitas build dipisahkan dari rilis resmi: versi `0.14.0-muc.x`, `appId` `net.mucsystem.tad`, publisher "PT Multi Utama Consultindo - IT Support" (penulis asli dicantumkan sebagai kontributor), nama installer `Tad-MUC-Setup-<versi>.exe`, homepage ke repositori MUC; pipeline CI upstream (`azure-pipelines.yml`) dihapus | `packages/tad-app/package.json`, `README.md` |
 
+### Tahap 6 – Filter per kolom dan quick copy ala Excel (`docs/PRD-excel-like.md`)
+
+Perubahan fungsional; tidak ada kanal IPC, dependensi npm, atau pelonggaran CSP baru. `MAX_CLIPBOARD_CHARS` tidak diubah.
+
+| # | Perubahan | Berkas |
+|---|---|---|
+| H28 | Literal string untuk DuckDB mengikuti standar SQL (hanya `'` digandakan; NUL ditolak). Sebelumnya `"`, baris baru, dan tab diubah menjadi `""`/`\n`/`\t` yang tidak dikenali DuckDB, sehingga nilai seperti `PT "ABC"` tidak pernah cocok di filter. Injeksi tetap tertutup: diuji dengan nilai `'); DROP TABLE ...` | `packages/reltab/src/dialects/DuckDBDialect.ts`, `defs.ts`, `FilterExp.ts`, `dialect.ts` |
+| H29 | Workspace `.tad` dengan grup filter bersarang (mis. `(kolom IN (...) OR kolom IS NULL)` dari filter header) dibaca ulang dengan benar; sebelumnya grup bersarang rusak saat dibuka. Grup tetap divalidasi H8 saat query dikirim | `packages/reltab/src/FilterExp.ts` |
+| H30 | Quick copy mengambil ulang data lewat jalur query yang sama dengan grid (tervalidasi H8) dan tetap memakai kanal `clipboard-write-text`; ukuran dicek terhadap batas 64 juta karakter sebelum dikirim. Ctrl+C di kotak input tidak lagi ditimpa salinan grid | `packages/tadviewer/src/tableCopy.ts`, `components/DataGrid.tsx` |
+
+Tipe data per kolom: di sidebar **Columns**, tipe kolom bisa diganti (Teks / Angka bulat / Angka desimal / Tanggal), mis. nomor G/L Account dibaca sebagai teks supaya filter header menampilkan daftar centang. Pilihan disimpan di `viewParams.columnTypes` (ikut file `.tad`) dan diterapkan ke query dasar dengan node `CastExp` ber-flag `safe` → `TRY_CAST` di DuckDB; nilai yang tidak bisa diubah menjadi kosong. Tidak ada SQL mentah dan tidak ada kanal IPC baru: nama tipe dibatasi daftar tetap di renderer (`packages/tadviewer/src/columnTypes.ts`) dan tetap dicek validator H8 (`sqlTypeName`, `safe` harus boolean). Mengganti tipe menghapus filter, agregasi, dan format kolom itu karena dibuat untuk tipe lama. Batasan: nol di depan yang sudah hilang saat CSV dibaca (mis. `0001` → `1`) tidak kembali.
+
+Perbaikan bug lama (bukan keamanan): histogram kolom angka tidak pernah tampil karena DuckDB versi baru mengembalikan `null_percentage` sebagai angka, bukan teks `"12.5%"`; `parsePercentage` sekarang menerima keduanya (`packages/reltab-duckdb/src/reltab-duckdb.ts`).
+
+Uji regresi: `node tools/muc-security/excel-like-test.js` (juga dijalankan di GitHub Actions).
+
 ## 3. Bukti Pengujian
 
 Lingkungan uji terisolasi: Ubuntu 24.04, Node 22.23, Xvfb, Electron dikendalikan melalui Chrome DevTools Protocol. Pembanding: build upstream asli (`272ffa0`, Electron 31.0.1) dengan data uji yang sama.

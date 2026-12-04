@@ -67,6 +67,9 @@ jobs:
       - name: Security regression test (query validator)
         run: node tools/muc-security/validator-test.js
 
+      - name: Regression test (column filters, quick copy, filter values as constants)
+        run: node tools/muc-security/excel-like-test.js
+
       - name: Build and package the app
         working-directory: packages/tad-app
         run: |

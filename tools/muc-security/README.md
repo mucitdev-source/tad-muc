@@ -5,7 +5,8 @@ Jalankan seluruh pengujian ini setiap kali build baru akan didistribusikan, term
 
 | Berkas | Fungsi |
 |---|---|
-| `validator-test.js` | Uji regresi otomatis validator query `reltab` (10 bentuk query sah wajib lolos; 11 payload query dan 1 nama tabel berbahaya wajib ditolak). |
+| `validator-test.js` | Uji regresi otomatis validator query `reltab` (12 bentuk query sah wajib lolos, termasuk filter `IN` berisi nilai mirip SQL yang wajib tampil sebagai konstanta ber-quote; 13 payload query dan 1 nama tabel berbahaya wajib ditolak). |
+| `excel-like-test.js` | Uji regresi fitur filter per kolom dan quick copy (`docs/PRD-excel-like.md`) terhadap DuckDB in-memory: 100.000 × 10 baris tersalin lengkap, sel berisi tab/baris baru/kutip tetap satu sel, batas 1.048.575 baris dan 64 juta karakter, filter `IN` 200 nilai, serta nilai filter `'); DROP TABLE ...` dieksekusi sebagai konstanta (tabel tetap ada). |
 | `make-tad-fixtures.js` | Membuat `fixtures/legit-pivot.tad` dan `fixtures/malicious-aggmap.tad` dengan path absolut sesuai komputer penguji. |
 | `fixtures/payload-xss.csv` | CSV berisi payload XSS/RCE (membuka `calc` dan menulis berkas penanda `%TEMP%\tad-pwned.txt`) serta URL berskema berbahaya (`smb://`, `file://`). Dipakai juga oleh uji runtime otomatis di GitHub Actions. |
 | `fixtures/sample.csv` | Data contoh bersih untuk uji pivot dan filter. |
@@ -22,6 +23,14 @@ node tools/muc-security/validator-test.js
 ```
 
 Hasil yang diharapkan: semua baris `PASS` dan `RESULT: PASS` (exit code 0).
+
+Setelah paket `reltab` dan `reltab-duckdb` di-build:
+
+```
+node tools/muc-security/excel-like-test.js
+```
+
+Hasil yang diharapkan sama: semua `PASS` dan `RESULT: PASS`.
 
 ## 2. Uji Manual Aplikasi di Windows
 

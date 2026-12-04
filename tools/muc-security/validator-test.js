@@ -43,6 +43,12 @@ const legit = {
   "mapColumns": tLap.mapColumns({ nama: { displayName: "Nama WP" } }),
   "concat": tLap.concat(tLap),
   "join": tLap.join(tOther, "npwp"),
+  // column filter (checklist) with values that look like SQL: allowed, but
+  // only ever as quoted constants (checked below)
+  "filter IN with SQL-looking values": tLap.filter(R.and().chainBinRelExp("IN", R.col("nama"),
+      R.constVal(["'); DROP TABLE t_laporan; --", "Biaya Sales"]))),
+  "filter (IN OR ISNULL) nested group": tLap.filter(R.and().subExp(R.or()
+      .chainBinRelExp("IN", R.col("nama"), R.constVal(["Biaya", "Sales"])).isNull(R.col("nama")))),
 };
 
 const out = { legit: [], attacks: [] };
@@ -54,6 +60,13 @@ for (const [name, q] of Object.entries(legit)) {
     sql = toSql(back);
   } catch (e) { ok = false; err = e.message; }
   out.legit.push({ name, ok, err, sql });
+}
+
+// The SQL-looking filter value must appear only as one quoted literal.
+{
+  const x = out.legit.find((l) => l.name === "filter IN with SQL-looking values");
+  const quoted = x && x.ok && x.sql.includes(`IN ('''); DROP TABLE t_laporan; --', 'Biaya Sales')`);
+  out.legit.push({ name: "  ...value rendered as a quoted constant", ok: !!quoted, err: x && x.sql });
 }
 
 // ---------- attack payloads (as they could appear in a crafted .tad file) ----------
@@ -72,6 +85,8 @@ const attacks = {
   "A9 look-alike object (no expType) w/ sql": JSON.stringify({ _rep: { operator: "sql", sqlQuery: COPY(9) } }),
   "A10 sql nested in join rhs": T({ operator: "join", joinType: "LeftOuter", on: "npwp", lhs: tbl, rhs: { operator: "sql", sqlQuery: COPY(10) } }),
   "A11 export request w/ sql query": JSON.stringify({ filterRowCount: 1, query: { expType: "QueryExp", _rep: { operator: "sql", sqlQuery: COPY(11) } } }),
+  "A12 IN list with non-string element": T({ operator: "filter", from: tbl, fexp: { expType: "FilterExp", op: "AND", opArgs: [{ expType: "BinRelExp", op: "IN", lhs: { expType: "ColRef", colName: "nama" }, rhs: { expType: "ConstVal", val: ["a", { toString: COPY(12) }] } }] } }),
+  "A13 bool op in nested column-filter group": T({ operator: "filter", from: tbl, fexp: { expType: "FilterExp", op: "AND", opArgs: [{ expType: "FilterExp", op: `OR 1=1; ${COPY(13)}; --`, opArgs: [{ expType: "UnaryRelExp", op: "ISNULL", arg: { expType: "ColRef", colName: "nama" } }] }] } }),
 };
 for (const [name, s] of Object.entries(attacks)) {
   let rejected = false, msg = null;

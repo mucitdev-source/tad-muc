@@ -1,0 +1,467 @@
+/**
+ * Regression test for the Excel-like features (docs/PRD-excel-like.md):
+ *
+ *  - Quick copy (tadviewer/src/tableCopy.ts): every row of the view is fetched
+ *    again through the regular reltab query path and turned into TSV that
+ *    Excel pastes back into the same number of rows and columns, even when
+ *    cells contain tabs, line breaks or double quotes.
+ *  - Column filters (tadviewer/src/columnFilter.ts): checklist / pasted
+ *    values become one IN / NOT IN condition, built with FilterExp only.
+ *  - Filter values that look like SQL ("'); DROP TABLE ...") stay constants:
+ *    they pass the query validator, match nothing, and DuckDB executes no
+ *    extra statement (the table is still there afterwards).
+ *
+ * Runs against a real in-memory DuckDB through reltab-duckdb, exactly as the
+ * Tad main process does.
+ *
+ * usage (after building packages/reltab and packages/reltab-duckdb):
+ *   node tools/muc-security/excel-like-test.js
+ */
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+
+const ROOT = path.join(__dirname, "..", "..");
+const R = require(path.join(ROOT, "packages", "reltab", "dist", "reltab.js"));
+const RD = require(path.join(ROOT, "packages", "reltab-duckdb", "dist", "reltab-duckdb.js"));
+const { Database } = require(require.resolve("duckdb-async", {
+  paths: [path.join(ROOT, "packages", "reltab-duckdb")],
+}));
+const ts = require(require.resolve("typescript", { paths: [ROOT] }));
+require(require.resolve("loglevel", { paths: [path.join(ROOT, "packages", "reltab-duckdb")] })).setLevel("warn");
+
+// Load a tadviewer TypeScript module (pure logic, imports only "reltab").
+const loadTs = (relPath) => {
+  const file = path.join(ROOT, "packages", "tadviewer", "src", relPath);
+  const src = fs.readFileSync(file, "utf8");
+  const out = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+  }).outputText;
+  const m = { exports: {} };
+  const req = (name) => (name === "reltab" ? R : require(name));
+  new Function("module", "exports", "require", out)(m, m.exports, req);
+  return m.exports;
+};
+
+const TC = loadTs("tableCopy.ts");
+let CF = null;
+try {
+  CF = loadTs("columnFilter.ts");
+} catch (e) {
+  // column filters not present yet
+}
+
+let failures = 0;
+const check = (name, ok, detail) => {
+  if (!ok) failures++;
+  console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  -> " + detail : ""}`);
+};
+
+/** Minimal Excel-compatible TSV parser (quoted cells may hold tabs/CRLF). */
+const parseTsv = (text) => {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let i = 0;
+  let inQuotes = false;
+  let cellStart = true;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i += 2; continue; }
+        inQuotes = false; i++; continue;
+      }
+      cell += ch; i++; continue;
+    }
+    if (cellStart && ch === '"') { inQuotes = true; cellStart = false; i++; continue; }
+    if (ch === "\t") { row.push(cell); cell = ""; cellStart = true; i++; continue; }
+    if (ch === "\r" && text[i + 1] === "\n") {
+      row.push(cell); rows.push(row); row = []; cell = ""; cellStart = true; i += 2; continue;
+    }
+    cell += ch; cellStart = false; i++;
+  }
+  if (cell !== "" || row.length > 0) { row.push(cell); rows.push(row); }
+  return rows;
+};
+
+const main = async () => {
+  const db = await Database.create(":memory:");
+  const conn = await db.connect();
+  const driver = new RD.DuckDBDriver(":memory:", db, conn);
+  const dsc = new R.DbDataSource(driver);
+
+  const N = 100000;
+  await driver.runSqlQuery(`
+    CREATE TABLE t_uji AS
+    SELECT
+      i AS id,
+      CASE i % 4 WHEN 0 THEN 'Biaya' WHEN 1 THEN 'Sales' WHEN 2 THEN 'Biaya Sales' ELSE NULL END AS nama_akun,
+      'kode ' || lpad(CAST(i % 1000 AS VARCHAR), 4, '0') AS kode,
+      CASE WHEN i % 1000 = 7 THEN 'baris' || chr(10) || 'baru' WHEN i % 1000 = 8 THEN 'ada' || chr(9) || 'tab'
+           WHEN i % 1000 = 9 THEN 'kutip "ganda"' ELSE 'teks ' || i END AS catatan,
+      CAST(i * 1.5 AS DOUBLE) AS jumlah,
+      i * 1000 AS besar,
+      DATE '2024-01-01' + CAST(i % 365 AS INTEGER) AS tanggal,
+      i % 2 = 0 AS genap,
+      'kolom9_' || i AS k9,
+      'kolom10_' || i AS k10
+    FROM range(${N}) t(i)`);
+
+  const base = R.tableQuery("t_uji");
+  const schema = await dsc.getSchema(base);
+
+  console.log("Quick copy (tableCopy.ts):");
+  const query = base.sort([["id", true]]);
+  const columns = schema.columns.map((id) => ({
+    id,
+    displayName: schema.displayName(id),
+    columnType: schema.columnType(id),
+  }));
+  const rowCount = await dsc.rowCount(query);
+  const t0 = Date.now();
+  const res = await TC.buildTsvFromQuery({
+    dbc: dsc, query, columns, fromRow: 0, rowCount, withHeader: true,
+  });
+  const ms = Date.now() - t0;
+  check("100.000 x 10 copied", res.status === "ok", `${res.status}, ${ms} ms`);
+  const rows = parseTsv(res.text);
+  check("pasted row count = 1 header + footer row count", rows.length === rowCount + 1,
+    `${rows.length - 1} data rows vs ${rowCount}`);
+  check("every row has 10 columns", rows.every((r) => r.length === 10),
+    String(rows.find((r) => r.length !== 10)));
+  check("header uses display names", rows[0].join("|") === columns.map((c) => c.displayName).join("|"));
+  check("line break kept inside one cell", rows[8][3] === "baris\nbaru", JSON.stringify(rows[8][3]));
+  check("tab kept inside one cell", rows[9][3] === "ada\ttab", JSON.stringify(rows[9][3]));
+  check("double quotes kept", rows[10][3] === 'kutip "ganda"', JSON.stringify(rows[10][3]));
+  check("numbers copied raw (no thousands separator)", rows[2][4] === "1.5" && rows[N][5] === "99999000",
+    `${rows[2][4]} / ${rows[N][5]}`);
+  check("NULL copied as empty cell", rows[4][1] === "", JSON.stringify(rows[4][1]));
+  check("date copied as YYYY-MM-DD", /^\d{4}-\d{2}-\d{2}$/.test(rows[1][6]), rows[1][6]);
+  const part = await TC.buildTsvFromQuery({ dbc: dsc, query, columns: columns.slice(0, 2), fromRow: 500,
+    rowCount: 10, withHeader: false });
+  const partRows = parseTsv(part.text);
+  check("row range copy (rows 500..509, not loaded on screen)",
+    partRows.length === 10 && partRows[0][0] === "500" && partRows[9][0] === "509");
+
+  const big = await TC.buildTsvFromQuery({ dbc: dsc, query, columns, fromRow: 0,
+    rowCount: TC.EXCEL_MAX_DATA_ROWS + 1, withHeader: true });
+  check("more than 1.048.575 rows refused", big.status === "tooBig" && big.reason === "rows");
+
+  // size estimate: 100k rows of ~700 chars => ~70M chars > 64M limit
+  await driver.runSqlQuery(`CREATE TABLE t_lebar AS SELECT i AS id, repeat('x', 700) AS isi FROM range(100000) t(i)`);
+  const wide = R.tableQuery("t_lebar");
+  const wideSchema = await dsc.getSchema(wide);
+  const wideRes = await TC.buildTsvFromQuery({ dbc: dsc, query: wide,
+    columns: wideSchema.columns.map((id) => ({ id, displayName: id })),
+    fromRow: 0, rowCount: 100000, withHeader: true });
+  check("text over 64M characters refused before fetching everything",
+    wideRes.status === "tooBig" && wideRes.reason === "chars",
+    `${wideRes.status} ~${Math.round((wideRes.estimatedChars || 0) / 1e6)}M chars`);
+
+  // ---------- filters ----------
+  const countWith = async (fexp) => {
+    const q = base.filter(fexp);
+    // exactly what the renderer sends to the main process: validate first
+    const back = R.deserializeQueryReq(JSON.stringify(q));
+    return dsc.rowCount(back);
+  };
+
+  console.log("Filters:");
+  const inTwo = R.and().chainBinRelExp("IN", R.col("nama_akun"), R.constVal(["Biaya", "Sales"]));
+  const nInTwo = await countWith(inTwo);
+  check("IN ('Biaya','Sales') = 50.000 rows", nInTwo === 50000, String(nInTwo));
+  const orTwo = R.or().eq(R.col("nama_akun"), R.constVal("Biaya")).eq(R.col("nama_akun"), R.constVal("Sales"));
+  check("same rows as OR of two EQ", (await countWith(orTwo)) === nInTwo);
+  const andTwo = R.and().eq(R.col("nama_akun"), R.constVal("Biaya")).eq(R.col("nama_akun"), R.constVal("Sales"));
+  check("AND of two EQ gives 0 rows (why IN is needed)", (await countWith(andTwo)) === 0);
+
+  const payloads = [
+    "'); DROP TABLE t_uji; --",
+    "Biaya'); DROP TABLE t_uji; SELECT ('",
+    "x' OR '1'='1",
+    "\\'); DROP TABLE t_uji; --",
+  ];
+  const injIn = R.and().chainBinRelExp("IN", R.col("nama_akun"), R.constVal(payloads));
+  let injCount = -1, injErr = null;
+  try { injCount = await countWith(injIn); } catch (e) { injErr = e.message; }
+  check("IN with SQL-looking values runs as constants (0 rows)", injCount === 0, injErr || String(injCount));
+  const injEq = R.and().eq(R.col("nama_akun"), R.constVal(payloads[0]));
+  let injEqCount = -1;
+  try { injEqCount = await countWith(injEq); } catch (e) { injErr = e.message; }
+  check("EQ with SQL-looking value runs as constant (0 rows)", injEqCount === 0, String(injEqCount));
+  const injLike = R.and().contains(R.col("nama_akun"), R.constVal(payloads[1]));
+  let injLikeCount = -1;
+  try { injLikeCount = await countWith(injLike); } catch (e) { injErr = e.message; }
+  check("CONTAINS with SQL-looking value runs as constant (0 rows)", injLikeCount === 0, String(injLikeCount));
+  const stillThere = await driver.runSqlQuery("SELECT count(*) AS n FROM t_uji");
+  check("table t_uji still exists with all rows (no DROP executed)", Number(stillThere[0].n) === N);
+  // Values with quotes, line breaks, tabs, backslashes or SQL text must match
+  // themselves exactly (DuckDB string literal: only ' is doubled).
+  const odd = [
+    'PT "ABC"', "baris\nbaru", "ada\ttab", "C:\\data\\", "it's", "'); DROP TABLE t_aneh; --",
+    "\\'); DROP TABLE t_aneh; --",
+  ];
+  await driver.runSqlQuery("CREATE TABLE t_aneh (v VARCHAR)");
+  for (const v of odd) {
+    // insert through reltab's own literal function, then compare by value
+    await driver.runSqlQuery(`INSERT INTO t_aneh VALUES (${R.DuckDBDialect.stringLiteral(v)})`);
+  }
+  const aneh = R.tableQuery("t_aneh");
+  const stored = (await driver.runSqlQuery("SELECT v FROM t_aneh")).map((r) => r.v);
+  check("odd values stored unchanged", JSON.stringify(stored) === JSON.stringify(odd), JSON.stringify(stored));
+  for (const v of odd) {
+    const q = aneh.filter(R.and().chainBinRelExp("IN", R.col("v"), R.constVal([v])));
+    const n = await dsc.rowCount(R.deserializeQueryReq(JSON.stringify(q)));
+    const qe = aneh.filter(R.and().eq(R.col("v"), R.constVal(v)));
+    const ne = await dsc.rowCount(R.deserializeQueryReq(JSON.stringify(qe)));
+    check(`IN / = match exactly ${JSON.stringify(v)}`, n === 1 && ne === 1, `${n}/${ne}`);
+  }
+  const anehLeft = await driver.runSqlQuery("SELECT count(*) AS n FROM t_aneh");
+  check("table t_aneh still exists (no DROP executed)", Number(anehLeft[0].n) === odd.length);
+  let nulRejected = false;
+  try { R.and().eq(R.col("v"), R.constVal("a\0b")).toSqlWhere(R.DuckDBDialect); } catch (e) { nulRejected = true; }
+  check("NUL character in a constant is refused", nulRejected);
+
+  const sql = injIn.toSqlWhere(R.DuckDBDialect);
+  check("payload appears only inside quoted literals",
+    sql.includes("'''); DROP TABLE t_uji; --'"), sql.slice(0, 120));
+
+  if (CF) {
+    console.log("Column filter helpers (columnFilter.ts):");
+    const pasted = CF.parsePastedValues("Biaya\r\nSales\r\n\r\n  Biaya Sales  \r\n");
+    check("pasted list split on line breaks, spaces kept inside names",
+      JSON.stringify(pasted) === JSON.stringify(["Biaya", "Sales", "Biaya Sales"]), JSON.stringify(pasted));
+    const semi = CF.parsePastedValues("Biaya; Sales;Biaya Sales");
+    check("semicolon accepted as separator",
+      JSON.stringify(semi) === JSON.stringify(["Biaya", "Sales", "Biaya Sales"]), JSON.stringify(semi));
+    const many = Array.from({ length: 200 }, (_, i) => `Akun Nomor ${i + 1}`).join("\r\n");
+    const fe200 = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", CF.parsePastedValues(many), false, false));
+    const rel = fe200.opArgs[0];
+    check("200 pasted names -> one IN with 200 values",
+      fe200.opArgs.length === 1 && rel.op === "IN" && rel.rhs.val.length === 200);
+    let ok200 = true;
+    try { await countWith(fe200); } catch (e) { ok200 = false; }
+    check("IN with 200 values passes validator and runs", ok200);
+
+    const cb = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", ["Biaya", "Sales"], false, false));
+    check("checklist Biaya+Sales = sidebar in... filter", (await countWith(cb)) === nInTwo);
+    const withNull = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", ["Biaya"], true, false));
+    check("(Kosong) + Biaya = 50.000 rows", (await countWith(withNull)) === 50000, String(await countWith(withNull)));
+    const onlyNull = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", [], true, false));
+    check("only (Kosong) = IS NULL = 25.000 rows", (await countWith(onlyNull)) === 25000);
+    const excl = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", ["Biaya"], false, true));
+    check("exclude Biaya (NOT IN, keeps NULL rows) = 75.000 rows", (await countWith(excl)) === 75000,
+      String(await countWith(excl)));
+    // AND between columns, replaces only that column's conditions
+    let fe = CF.setColumnFilter(new R.FilterExp(), "nama_akun", CF.valueListFilter("nama_akun", ["Biaya"], false, false));
+    fe = CF.setColumnFilter(fe, "jumlah", CF.rangeFilter("jumlah", "between", 0, 1500));
+    fe = CF.setColumnFilter(fe, "nama_akun", CF.valueListFilter("nama_akun", ["Sales"], false, false));
+    check("column filters combine with AND and replace per column",
+      fe.opArgs.length === 3 && (await countWith(fe)) === 250, `${fe.opArgs.length} args, ${await countWith(fe)} rows`);
+    check("filter round-trips through .tad serialization",
+      JSON.stringify(R.FilterExp.deserialize(JSON.parse(JSON.stringify(fe)))) === JSON.stringify(fe));
+    const withNullFe = CF.setColumnFilter(new R.FilterExp(), "nama_akun",
+      CF.valueListFilter("nama_akun", ["Biaya"], true, false));
+    const back = R.FilterExp.deserialize(JSON.parse(JSON.stringify(withNullFe)));
+    check("nested (value OR empty) filter round-trips through .tad",
+      back.opArgs[0].expType === "FilterExp" && (await countWith(back)) === 50000);
+    const vals = await CF.fetchDistinctValues(dsc, base, "nama_akun", "", 0, 1000);
+    check("distinct values with row counts", JSON.stringify(vals) === JSON.stringify([
+      { value: "Biaya", count: 25000 }, { value: "Biaya Sales", count: 25000 }, { value: "Sales", count: 25000 }]),
+      JSON.stringify(vals));
+    const srch = await CF.fetchDistinctValues(dsc, base, "nama_akun", "sAlEs", 0, 1000);
+    check("search is case-insensitive contains", srch.map((v) => v.value).join("|") === "Biaya Sales|Sales");
+    check("(Kosong) count", (await CF.countEmpty(dsc, base, "nama_akun")) === 25000);
+    const quoted = CF.setColumnFilter(new R.FilterExp(), "catatan",
+      CF.valueListFilter("catatan", ['kutip "ganda"'], false, false));
+    const nQuoted = await countWith(quoted);
+    check('value containing a double quote matches (kutip "ganda" = 100 rows)', nQuoted === 100, String(nQuoted));
+
+    await driver.runSqlQuery(`CREATE TABLE t_juta AS SELECT 'Akun ' || i AS akun, i AS n FROM range(1000000) t(i)`);
+    const juta = R.tableQuery("t_juta");
+    const tj = Date.now();
+    const [first, nEmpty] = await Promise.all([
+      CF.fetchDistinctValues(dsc, juta, "akun", "", 0, 250),
+      CF.countEmpty(dsc, juta, "akun"),
+    ]);
+    const tjMs = Date.now() - tj;
+    check("1 juta nilai unik: first page of the value list < 2 s", first.length === 250 && nEmpty === 0 && tjMs < 2000,
+      `${tjMs} ms`);
+
+    const cleared = CF.setColumnFilter(fe, "nama_akun", null);
+    check("clear column filter removes only that column", cleared.opArgs.length === 2 &&
+      cleared.opArgs.every((a) => CF.subExpColumn(a) === "jumlah"));
+  }
+
+  console.log("Column type overrides (columnTypes.ts):");
+  {
+    const CT = loadTs("columnTypes.ts");
+    await driver.runSqlQuery(`
+      CREATE TABLE t_gl AS SELECT * FROM (VALUES
+        (1010118000, 'Petty Cash', '12', '2024-01-05'),
+        (1010118000, 'Petty Cash', 'abc', 'bukan tanggal'),
+        (2010110000, 'A/P Trade', '7.5', '2024-02-29'),
+        (NULL, 'Kosong', NULL, NULL)
+      ) v(gl, nama, angka_teks, tgl_teks)`);
+    const raw = R.tableQuery("t_gl");
+    const rawSchema = await dsc.getSchema(raw);
+    const qcols = rawSchema.columns.slice();
+    check("GL account is read as a number by DuckDB", R.colIsNumeric(rawSchema.columnType("gl")),
+      rawSchema.columnType("gl").sqlTypeName);
+
+    const types = CT.sanitizeColumnTypes(
+      { gl: "VARCHAR", angka_teks: "DECIMAL", tgl_teks: "DATE", nama: "DROP TABLE t_gl", nope: "VARCHAR" },
+      qcols);
+    check("sanitize keeps only known types of existing columns",
+      JSON.stringify(types) === JSON.stringify({ gl: "VARCHAR", angka_teks: "DECIMAL", tgl_teks: "DATE" }),
+      JSON.stringify(types));
+    check("type names offered: INTEGER DECIMAL CHAR VARCHAR TEXT DATE TIME DATETIME",
+      CT.COLUMN_TYPE_CHOICES.map((c) => c.name).join(" ") === "INTEGER DECIMAL CHAR VARCHAR TEXT DATE TIME DATETIME");
+    check("older saved names still load (BIGINT -> INTEGER, DOUBLE -> DECIMAL)",
+      JSON.stringify(CT.sanitizeColumnTypes({ gl: "BIGINT", angka_teks: "DOUBLE" }, qcols)) ===
+      JSON.stringify({ gl: "INTEGER", angka_teks: "DECIMAL" }));
+
+    // INTEGER / TIME / DATETIME / CHAR / TEXT on text columns
+    await driver.runSqlQuery(`
+      CREATE TABLE t_waktu AS SELECT * FROM (VALUES
+        ('9876543210', '13:45:00', '2024-03-01 08:30:00', 'a', 'b'),
+        ('12x', 'bukan jam', 'bukan', 'c', 'd')
+      ) v(nomor, jam, waktu, c1, c2)`);
+    const rawW = R.tableQuery("t_waktu");
+    const schemaW = await dsc.getSchema(rawW);
+    const typesW = { nomor: "INTEGER", jam: "TIME", waktu: "DATETIME", c1: "CHAR", c2: "TEXT" };
+    const qW = R.deserializeQueryReq(JSON.stringify({
+      query: CT.applyColumnTypes(rawW, schemaW.columns.slice(), schemaW, typesW) })).query;
+    const sW = await dsc.getSchema(qW);
+    check("INTEGER/TIME/DATETIME/CHAR/TEXT give BIGINT-as-INTEGER, TIME, TIMESTAMP, VARCHAR, VARCHAR",
+      R.colIsNumeric(sW.columnType("nomor")) && sW.columnType("jam").sqlTypeName === "TIME" &&
+      sW.columnType("waktu").sqlTypeName === "TIMESTAMP" && sW.columnType("c1").kind === "string" &&
+      sW.columnType("c2").kind === "string",
+      ["nomor", "jam", "waktu", "c1", "c2"].map((c) => sW.columnType(c).sqlTypeName).join(","));
+    const rW = (await dsc.evalQuery(qW.sort([["c1", true]]))).rowData;
+    check("INTEGER keeps 10-digit numbers (no 32-bit overflow)", String(rW[0].nomor) === "9876543210",
+      String(rW[0].nomor));
+    check("bad INTEGER / TIME / DATETIME values become empty",
+      rW[1].nomor === null && rW[1].jam === null && rW[1].waktu === null,
+      JSON.stringify(rW[1]));
+    check("TIME and DATETIME values read", rW[0].jam != null && rW[0].waktu != null,
+      JSON.stringify([rW[0].jam, rW[0].waktu]));
+
+    const q = CT.applyColumnTypes(raw, qcols, rawSchema, types);
+    // goes through the same serialize -> validate -> deserialize path as IPC
+    const q2 = R.deserializeQueryReq(JSON.stringify({ query: q })).query;
+    const sql = await dsc.getSqlForQuery(q2);
+    check("cast uses TRY_CAST, no other SQL text", /TRY_CAST\(/.test(sql) && !/DROP/i.test(sql));
+    const s2 = await dsc.getSchema(q2);
+    check("column order and names unchanged", JSON.stringify(s2.columns) === JSON.stringify(qcols),
+      JSON.stringify(s2.columns));
+    check("gl is now text, angka_teks a number, tgl_teks a date",
+      s2.columnType("gl").kind === "string" && R.colIsNumeric(s2.columnType("angka_teks")) &&
+      s2.columnType("tgl_teks").sqlTypeName === "DATE",
+      ["gl", "angka_teks", "tgl_teks"].map((c) => s2.columnType(c).sqlTypeName).join(","));
+    const res = await dsc.evalQuery(q2.sort([["nama", true], ["angka_teks", true]]));
+    const rows = res.rowData;
+    const glVals = rows.map((r) => r.gl);
+    check("number -> text keeps the digits (no .0, no separators)",
+      glVals.includes("1010118000") && glVals.includes("2010110000"), JSON.stringify(glVals));
+    check("values that cannot be converted become empty, not an error",
+      rows.some((r) => r.angka_teks === null && r.nama === "Petty Cash") &&
+      rows.some((r) => r.tgl_teks === null && r.nama === "Petty Cash"),
+      JSON.stringify(rows.map((r) => [r.angka_teks, r.tgl_teks])));
+    check("text -> number converts '7.5'", rows.some((r) => r.angka_teks === 7.5));
+
+    // header filter on the converted column: checklist values are strings
+    const fe = CF.setColumnFilter(new R.FilterExp(), "gl", CF.valueListFilter("gl", ["1010118000"], false, false));
+    const nGl = await dsc.rowCount(q2.filter(fe));
+    check("value-list filter on converted GL column (IN '1010118000') = 2 rows", nGl === 2, String(nGl));
+    const distinct = await CF.fetchDistinctValues(dsc, q2, "gl", "", 0, 250);
+    check("value list for converted GL column", distinct.length === 2, JSON.stringify(distinct));
+    // regression: text search / contains / begins on a column converted from a
+    // number used to test the original BIGINT column (DuckDB Binder Error)
+    let searchRes = null, searchErr = "";
+    try { searchRes = await CF.fetchDistinctValues(dsc, q2, "gl", "2010", 0, 250); } catch (e) { searchErr = String(e).slice(0, 160); }
+    check("search in value list of converted GL column ('2010')",
+      !!searchRes && searchRes.length === 1 && searchRes[0].value === "2010110000", searchErr || JSON.stringify(searchRes));
+    const textOps = [["CONTAINS", "0118", 2], ["BEGINS", "201", 1], ["EQ", "1010118000", 2]];
+    for (const [op, v, want] of textOps) {
+      let n = -1, err = "";
+      try { n = await dsc.rowCount(q2.filter(new R.FilterExp("AND", [new R.BinRelExp(op, R.col("gl"), R.constVal(v))]))); }
+      catch (e) { err = String(e).slice(0, 160); }
+      check(`${op} '${v}' on converted GL column = ${want} rows`, n === want, err || String(n));
+    }
+    const numFilter = await dsc.rowCount(q2.filter(new R.FilterExp("AND", [new R.BinRelExp("GT", R.col("angka_teks"), R.constVal(10))])));
+    check("number filter on text column converted to DECIMAL (> 10) = 1 row", numFilter === 1, String(numFilter));
+
+    // no-op when nothing is overridden
+    check("no overrides -> query unchanged", CT.applyColumnTypes(raw, qcols, rawSchema, {}) === raw);
+
+    // dropping settings that depended on the old type
+    const fe2 = new R.FilterExp("AND", [
+      new R.BinRelExp("GE", R.col("gl"), R.constVal(5)),
+      new R.BinRelExp("EQ", R.col("nama"), R.constVal("Petty Cash")),
+    ]);
+    const dropped = CT.dropTypeDependentSettings(fe2, { gl: "sum", nama: "uniq" }, "gl");
+    check("changing a type removes that column's filter and aggregate only",
+      dropped.filterExp.opArgs.length === 1 && dropped.aggMap.gl === undefined && dropped.aggMap.nama === "uniq");
+
+    // .tad round trip keeps columnTypes as plain data
+    const saved = JSON.parse(JSON.stringify({ columnTypes: types }));
+    check(".tad round trip keeps column types",
+      JSON.stringify(CT.sanitizeColumnTypes(saved.columnTypes, qcols)) === JSON.stringify(types));
+
+    // validator: a crafted cast type or flag in a .tad / IPC request is refused
+    const evilType = JSON.parse(JSON.stringify({ query: q }));
+    evilType.query._rep.from.from.colExp.asType.sqlTypeName = "VARCHAR) FROM t_gl; DROP TABLE t_gl; --";
+    let rejType = false;
+    try { R.deserializeQueryReq(JSON.stringify(evilType)); } catch (e) { rejType = /Rejected query/.test(String(e)); }
+    check("crafted CAST type name is rejected", rejType);
+    const evilFlag = JSON.parse(JSON.stringify({ query: q }));
+    evilFlag.query._rep.from.from.colExp.safe = "TRY_CAST";
+    // the reviver keeps only safe === true, so anything else becomes a plain CAST
+    const flagQ = R.deserializeQueryReq(JSON.stringify(evilFlag)).query;
+    const flagCast = flagQ._rep.from.from.colExp;
+    check("non-boolean safe flag is dropped (plain CAST)", flagCast.safe === undefined, JSON.stringify(flagCast.safe));
+    const glLeft = await driver.runSqlQuery("SELECT count(*) AS n FROM t_gl");
+    check("table t_gl still exists (no DROP executed)", Number(glLeft[0].n) === 4);
+  }
+
+  console.log("Column histograms (regression):");
+  check("parsePercentage: number from newer DuckDB", RD.parsePercentage(25) === 0.25);
+  check("parsePercentage: '25.0%' string from older DuckDB", RD.parsePercentage("25.0%") === 0.25);
+  check("parsePercentage: missing value", RD.parsePercentage(null) === null && RD.parsePercentage(undefined) === null);
+  let statsMap = null;
+  let statsErr = "";
+  try {
+    statsMap = await dsc.getColumnStatsMap(base);
+  } catch (e) {
+    statsErr = String(e);
+  }
+  const jumlahStats = statsMap && statsMap["jumlah"];
+  check("column stats for numeric columns", !!jumlahStats && jumlahStats.min === 0 &&
+    jumlahStats.max === (N - 1) * 1.5 && jumlahStats.pctNull === 0, statsErr || JSON.stringify(jumlahStats));
+  check("no stats for text columns", !!statsMap && statsMap["nama_akun"] === undefined);
+  let histoMap = null;
+  if (statsMap) {
+    histoMap = await R.getColumnHistogramMap(dsc, base, schema, statsMap);
+  }
+  const histo = histoMap && histoMap["jumlah"];
+  const histoTotal = histo ? histo.binData.reduce((s, b) => s + Number(b), 0) : -1;
+  check("histogram built for numeric columns, bins add up to all rows", histoTotal === N,
+    histoMap ? Object.keys(histoMap).join(",") + " total=" + histoTotal : "no histoMap");
+
+  await conn.close();
+  await db.close();
+  console.log(failures === 0 ? "\nRESULT: PASS" : `\nRESULT: FAIL (${failures})`);
+  process.exit(failures === 0 ? 0 : 1);
+};
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
