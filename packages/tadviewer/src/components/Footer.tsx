@@ -54,6 +54,7 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   };
 
   const handleFilterApply = (filterExp: reltab.FilterExp) => {
+    lastAppliedRef.current = filterExp;
     actions.setFilter(filterExp, stateRef);
     onFilter?.(filterExp);
   };
@@ -67,10 +68,21 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const filterExp = appState.viewState.viewParams.filterExp;
   const filterStr = filterExp.toSqlWhere(getDefaultDialect());
 
+  // Keep the open editor in sync with filters set elsewhere (column header
+  // popups): re-create it when the filter changes from outside.
+  const lastAppliedRef = React.useRef<reltab.FilterExp | null>(null);
+  const [editorKey, setEditorKey] = useState(0);
+  React.useEffect(() => {
+    if (filterExp !== lastAppliedRef.current) {
+      setEditorKey((k) => k + 1);
+    }
+  }, [filterExp]);
+
   const expandClass = expanded ? "footer-expanded" : "footer-collapsed";
 
   const editorComponent = expanded ? (
     <FilterEditor
+      key={editorKey}
       appState={appState}
       stateRef={stateRef}
       schema={viewState.baseSchema}
@@ -85,27 +97,21 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   const queryView = appState.viewState.queryView;
   if (queryView) {
     const numFmt = (num: number) =>
-      num.toLocaleString(undefined, { useGrouping: true });
+      num.toLocaleString("id-ID", { useGrouping: true });
 
     const { rowCount, baseRowCount, filterRowCount } = queryView;
-    const rowCountStr = numFmt(rowCount);
-    const rcParts = [rowCountStr];
-    if (rowCount !== baseRowCount) {
-      rcParts.push(" (");
-      if (filterRowCount !== baseRowCount && filterRowCount !== rowCount) {
-        const filterCountStr = numFmt(filterRowCount);
-        rcParts.push(filterCountStr);
-        rcParts.push(" Filtered, ");
-      }
-      rcParts.push(numFmt(baseRowCount));
-      rcParts.push(" Total)");
+    const isPivoted = viewState.viewParams.vpivots.length > 0;
+    // "X dari Y baris" once a filter is active (as in Excel's status bar)
+    let rcStr =
+      filterRowCount !== baseRowCount
+        ? `${numFmt(filterRowCount)} dari ${numFmt(baseRowCount)} baris`
+        : `${numFmt(baseRowCount)} baris`;
+    if (isPivoted && rowCount !== filterRowCount) {
+      rcStr += ` (${numFmt(rowCount)} baris pivot)`;
     }
-    const rcStr = rcParts.join("");
     rowCountBlock = (
       <div className="footer-block">
-        <span className="footer-value">
-          {rcStr} Row{rowCount === 1 ? "" : "s"}
-        </span>
+        <span className="footer-value">{rcStr}</span>
       </div>
     );
   }

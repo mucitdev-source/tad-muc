@@ -5,9 +5,12 @@ import { ViewParams } from "../ViewParams";
 import * as reltab from "reltab";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
+import { COLUMN_TYPE_CHOICES } from "../columnTypes";
 
 export interface ColumnSelectorProps {
   schema: reltab.Schema;
+  /** schema as read from the file; enables the per-column type picker */
+  rawSchema?: reltab.Schema | null;
   viewParams: ViewParams;
   onColumnClick?: (cid: string) => void;
   stateRef: StateRef<AppState>;
@@ -19,10 +22,46 @@ const shortenTypeName = (tn: string): string => {
 
 export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   schema,
+  rawSchema,
   viewParams,
   onColumnClick,
   stateRef,
 }) => {
+  const columnTypes = viewParams.columnTypes ?? {};
+
+  // MUC: pick another data type for a column (see columnTypes.ts)
+  const renderTypeCell = (cid: string, colTypeName: string) => {
+    if (!rawSchema || rawSchema.columnMetadata[cid] == null || cid === "Rec") {
+      return <td className="col-colType">{colTypeName}</td>;
+    }
+    const origName = rawSchema.columnType(cid).sqlTypeName;
+    const override = columnTypes[cid];
+    const title = override
+      ? `Diperlakukan sebagai ${override} (tipe asli dari file: ${origName}). Nilai yang tidak bisa diubah jadi kosong. Pilih ${origName} untuk kembali.`
+      : `Tipe dari file: ${origName}. Klik untuk memperlakukan kolom ini sebagai tipe lain.`;
+    return (
+      <td className="col-colType">
+        <select
+          className={
+            "tad-coltype-select" + (override ? " tad-coltype-overridden" : "")
+          }
+          value={override ?? ""}
+          title={title}
+          aria-label={`Tipe data kolom ${schema.displayName(cid)}`}
+          onChange={(e) =>
+            actions.setColumnType(cid, e.target.value || null, stateRef)
+          }
+        >
+          <option value="">{origName}</option>
+          {COLUMN_TYPE_CHOICES.filter((c) => c.name !== origName).map((c) => (
+            <option key={c.name} value={c.name} title={c.description}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </td>
+    );
+  };
   const handleRowClick = (cid: string) => {
     if (onColumnClick) {
       onColumnClick(cid);
@@ -44,7 +83,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
             {displayName}
           </span>
         </td>
-        <td className="col-colType">{colTypeName}</td>
+        {renderTypeCell(cid, colTypeName)}
         <td className="col-check">
           <input
             className="colSel-check"

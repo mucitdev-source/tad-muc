@@ -12,6 +12,8 @@ import { DataGrid, DataGridProps } from "./DataGrid";
 import { SimpleClipboard } from "./SimpleClipboard";
 
 import { CellClickData } from "./CellClickData";
+import { ColumnFilterAnchor, ColumnFilterPopup } from "./ColumnFilterPopup";
+import { filteredColumns } from "../columnFilter";
 import { Cell, ColumnData, SelectionChangeData } from "./SelectionChangeData";
 
 export type OpenURLFn = (url: string) => void;
@@ -182,6 +184,62 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
 
   const isPivoted = viewParams.vpivots.length > 0;
 
+  // Quick copy re-runs the grid's own query, so it needs the connection and
+  // the current (filtered / sorted / pivoted) query.
+  const queryView = viewState.queryView;
+  const copySource = React.useMemo(
+    () =>
+      viewState.dbc && queryView && queryView.query
+        ? {
+            dbc: viewState.dbc,
+            query: queryView.query,
+            rowCount: queryView.rowCount,
+          }
+        : null,
+    [viewState.dbc, queryView]
+  );
+
+  const onOpenExport = React.useCallback(() => {
+    actions.setExportBeginDialogOpen(true, stateRef);
+  }, [stateRef]);
+
+  // ---- column header filters ----
+  const [filterAnchor, setFilterAnchor] = React.useState<ColumnFilterAnchor | null>(
+    null
+  );
+  const filteredColumnIds = React.useMemo(
+    () => filteredColumns(viewParams.filterExp),
+    [viewParams.filterExp]
+  );
+  const onHeaderFilterClick = React.useCallback(
+    (columnId: string, rect: DOMRect) => {
+      setFilterAnchor((prev) =>
+        prev && prev.columnId === columnId
+          ? null
+          : { columnId, left: rect.left, top: rect.top, bottom: rect.bottom }
+      );
+    },
+    []
+  );
+  const closeFilterPopup = React.useCallback(() => setFilterAnchor(null), []);
+  const applyColumnFilter = React.useCallback(
+    (fe: reltab.FilterExp) => actions.setFilter(fe, stateRef),
+    [stateRef]
+  );
+  const filterPopup =
+    filterAnchor && viewState.dbc && viewState.baseQuery ? (
+      <ColumnFilterPopup
+        key={filterAnchor.columnId}
+        anchor={filterAnchor}
+        dbc={viewState.dbc}
+        baseQuery={viewState.baseQuery}
+        schema={viewState.baseSchema}
+        filterExp={viewParams.filterExp}
+        onApply={applyColumnFilter}
+        onClose={closeFilterPopup}
+      />
+    ) : null;
+
   const dataGridProps: DataGridProps = {
     dataView,
     showColumnHistograms,
@@ -204,9 +262,18 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
     clipboard,
     openURL,
     embedded,
+    copySource,
+    onOpenExport,
+    filteredColumnIds,
+    onHeaderFilterClick,
   };
 
-  return <DataGrid {...dataGridProps} />;
+  return (
+    <>
+      <DataGrid {...dataGridProps} />
+      {filterPopup}
+    </>
+  );
 };
 
 // TODO: It might be better to move this memoization down a level into DataGrid,

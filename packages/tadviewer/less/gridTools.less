@@ -1,0 +1,272 @@
+/* Quick copy corner button and column header filter (MUC Excel-like). */
+
+.tad-grid-with-corner {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+}
+
+.tad-grid-corner {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 100%;
+  background: #f5f8fa;
+  border-right: 1px solid #c0c0c0;
+  box-sizing: border-box;
+}
+
+.tad-grid-corner .tad-grid-corner-copy.bp4-button {
+  min-width: 20px;
+  width: 21px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 0;
+}
+
+.tad-grid-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---- column header filter icon ---- */
+/* Room for the icon is made inside the name, never with the header cell's own
+   padding/border: SlickGrid sizes header cells from padding it measured
+   without this class, so changing it would make every header wider than
+   its column and drift out of line with the data. */
+.slick-header-column.tad-hdr-has-filter .slick-column-name {
+  display: inline-block;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.tad-hdr-filter {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  margin-top: -8px;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: #5c7080;
+  border: 1px solid #c5cbd3;
+  border-radius: 2px;
+  background: #fff;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.tad-hdr-filter:hover {
+  background: #e1e8ed;
+  color: #182026;
+}
+
+.tad-hdr-filter.tad-hdr-filter-on {
+  color: #fff;
+  background: #137cbd;
+  border-color: #106ba3;
+}
+
+.tad-hdr-filter.tad-hdr-filter-disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.slick-header-column.tad-hdr-filtered .slick-column-name {
+  font-weight: 600;
+  color: #106ba3;
+}
+
+/* ---- column filter popup ---- */
+.tad-column-filter-popup {
+  position: fixed;
+  z-index: 30;
+  background: #fff;
+  border-radius: 3px;
+  padding: 8px;
+  font-family: var(--tad-font-family, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  font-size: 9pt;
+  box-sizing: border-box;
+  max-height: calc(100vh - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tad-cfp-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tad-cfp-callout.bp4-callout {
+  padding: 6px 8px;
+  font-size: 8.5pt;
+}
+
+.tad-cfp-range {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tad-cfp-label {
+  font-size: 8.5pt;
+  color: #5c7080;
+}
+
+.tad-cfp-note {
+  color: #5c7080;
+}
+
+.tad-cfp-exclude.bp4-control {
+  margin: 0;
+  font-size: 9pt;
+}
+
+.tad-cfp-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-top: 1px solid #e1e8ed;
+  padding-top: 6px;
+}
+
+.tad-cfp-spacer {
+  flex: 1 1 auto;
+}
+
+/* ---- value checklist (popup + Filter panel) ---- */
+.tad-value-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+.tad-vcl-list {
+  border: 1px solid #ced9e0;
+  border-radius: 2px;
+  height: 220px;
+  overflow-y: auto;
+  padding: 2px 4px;
+}
+
+.tad-vcl-item.bp4-control {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  min-height: 20px;
+  font-size: 9pt;
+}
+
+.tad-vcl-special.bp4-control {
+  font-style: italic;
+}
+
+.tad-vcl-value {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tad-vcl-count {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  color: #8a9ba8;
+  font-variant-numeric: tabular-nums;
+}
+
+.tad-vcl-note {
+  padding: 4px 0;
+  color: #5c7080;
+  font-size: 8.5pt;
+}
+
+.tad-vcl-error {
+  color: #c23030;
+}
+
+.tad-vcl-footer,
+.tad-vcl-paste-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tad-vcl-summary {
+  color: #5c7080;
+  font-size: 8.5pt;
+}
+
+.tad-vcl-spinner {
+  margin: 6px;
+}
+
+.tad-vcl-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Filter panel: in... / not in... rows */
+.filter-editor-checklist {
+  width: 300px;
+  padding: 8px;
+}
+
+.filter-editor-in-button.bp4-button {
+  max-width: 320px;
+  justify-content: space-between;
+}
+
+.filter-editor-in-button .bp4-button-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-editor-row-group {
+  padding: 4px 6px;
+  font-family: monospace;
+  font-size: 8.5pt;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- per-column type picker (Columns sidebar) ---- */
+/* looks like the plain type name it replaces; the border shows on hover */
+.tad-coltype-select {
+  -webkit-appearance: none;
+  appearance: none;
+  max-width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed #a7b6c2;
+  border-radius: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.tad-coltype-select:hover,
+.tad-coltype-select:focus {
+  border-bottom: 1px solid #137cbd;
+  background: #fff;
+}
+
+.tad-coltype-select.tad-coltype-overridden {
+  color: #106ba3;
+  font-weight: 600;
+}

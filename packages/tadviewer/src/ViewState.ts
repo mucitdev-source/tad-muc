@@ -18,6 +18,10 @@ export interface ViewStateProps {
   dsPath: DataSourcePath | null;
   baseQuery: reltab.QueryExp | null;
   baseSchema: reltab.Schema | null; // always in sync with baseQuery
+  // MUC: query / schema as read from the data source, before the column type
+  // overrides in viewParams.columnTypes are applied (baseQuery = raw + casts)
+  rawBaseQuery: reltab.QueryExp | null;
+  rawBaseSchema: reltab.Schema | null;
 
   viewParams: ViewParams;
   initialViewParams: ViewParams; // for dirty detection
@@ -35,6 +39,8 @@ const defaultViewStateProps: ViewStateProps = {
   dsPath: null,
   baseQuery: null,
   baseSchema: null,
+  rawBaseQuery: null,
+  rawBaseSchema: null,
   viewParams: new ViewParams(),
   initialViewParams: new ViewParams(),
   loadingTimer: new Timer(),
@@ -53,6 +59,8 @@ export class ViewState
   public readonly dsPath!: DataSourcePath;
   public readonly baseQuery!: reltab.QueryExp;
   public readonly baseSchema!: reltab.Schema; // always in sync with baseQuery
+  public readonly rawBaseQuery!: reltab.QueryExp;
+  public readonly rawBaseSchema!: reltab.Schema;
   public readonly viewParams!: ViewParams;
   public readonly initialViewParams!: ViewParams;
   public readonly loadingTimer!: Timer;

@@ -84,6 +84,24 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   };
 
   const feRows = opArgs.map((re, idx) => {
+    if (re != null && re.expType === "FilterExp") {
+      // a grouped condition, e.g. a column filter "(c IN (...) OR c IS NULL)"
+      // made from a column header: shown read-only, can be removed here or
+      // edited from the column header.
+      return (
+        <div className="filter-editor-row" key={"fe-row-" + idx}>
+          <div className="filter-editor-row-predicate filter-editor-row-group">
+            <span className="bp4-text-muted">Filter kolom: </span>
+            {re.toSqlWhere(reltab.getDefaultDialect())}
+          </div>
+          <Button
+            className="bp4-minimal"
+            icon="delete"
+            onClick={(e: any) => handleDeleteRow(idx)}
+          />
+        </div>
+      );
+    }
     return (
       <FilterEditorRow
         appState={appState}
@@ -103,6 +121,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         <div className="filter-editor-select-row">
           <div className="bp4-select bp4-minimal">
             <select
+              value={op}
               onChange={(e) => handleOpChange(e.target.value as reltab.BoolOp)}
             >
               <option value="AND">All Of (AND)</option>

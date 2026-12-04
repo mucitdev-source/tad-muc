@@ -89,6 +89,8 @@ export interface ViewParamsProps {
   columnFormats: FormatsMap;
   showHiddenCols: boolean;
   filterExp: reltab.FilterExp; // toggle element membership in array:
+  // MUC: per-column data type overrides (column id -> SQL type name), see columnTypes.ts
+  columnTypes: { [cid: string]: string };
 }
 
 const defaultViewParamsProps: ViewParamsProps = {
@@ -105,6 +107,7 @@ const defaultViewParamsProps: ViewParamsProps = {
   columnFormats: Immutable.Map<string, FormatOptions>(),
   showHiddenCols: false,
   filterExp: new reltab.FilterExp(),
+  columnTypes: {},
 };
 
 const defaultCellFormatter =
@@ -138,6 +141,7 @@ export class ViewParams
   public readonly columnFormats!: FormatsMap;
   public readonly showHiddenCols!: boolean;
   public readonly filterExp!: reltab.FilterExp; // toggle element membership in array:
+  public readonly columnTypes!: { [cid: string]: string };
 
   toggleArrElem(propName: string, cid: string): ViewParams {
     const arr = this.get(propName as keyof ViewParamsProps) as any[];

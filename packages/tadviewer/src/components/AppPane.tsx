@@ -440,6 +440,7 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
       <PivotSidebar
         expanded={pivotPropsExpanded}
         schema={viewState.baseSchema}
+        rawSchema={viewState.rawBaseSchema}
         viewParams={viewState.viewParams}
         delayedCalcMode={viewState.delayedCalcMode}
         embedded={embedded}

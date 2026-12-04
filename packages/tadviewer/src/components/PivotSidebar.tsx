@@ -18,6 +18,8 @@ import { useState } from "react";
 export interface PivotSidebarProps {
   expanded: boolean;
   schema: reltab.Schema;
+  /** schema as read from the file, before column type overrides */
+  rawSchema?: reltab.Schema | null;
   viewParams: ViewParams;
   delayedCalcMode: boolean;
   onColumnClick?: (cid: string) => void;
@@ -28,6 +30,7 @@ export interface PivotSidebarProps {
 export const PivotSidebar: React.FC<PivotSidebarProps> = ({
   expanded,
   schema,
+  rawSchema,
   viewParams,
   delayedCalcMode,
   onColumnClick,
@@ -104,6 +107,7 @@ export const PivotSidebar: React.FC<PivotSidebarProps> = ({
         <h5 className="bp4-heading">Columns</h5>
         <ColumnSelector
           schema={schema}
+          rawSchema={rawSchema}
           viewParams={viewParams}
           onColumnClick={onColumnClick}
           stateRef={stateRef}

@@ -3,15 +3,14 @@ import * as reltab from "reltab";
 import { AppState } from "../AppState";
 // import type {Scalar} from '../reltab' // eslint-disable-line
 import { Button, NumericInput } from "@blueprintjs/core";
-import AsyncSelect from "react-select/async";
 import { StateRef } from "oneref";
 import { render } from "react-dom";
 import { useState } from "react";
 import { ViewState } from "../ViewState";
 import { defaultEvalQueryOptions } from "reltab";
+import { Popover2 } from "@blueprintjs/popover2";
+import { ChecklistSelection, ValueChecklist } from "./ValueChecklist";
 type Option = { value: string; label: string };
-type OptionsRet = Option[];
-type OptionsLoader = (input: string) => Promise<OptionsRet>;
 const { col, constVal } = reltab;
 
 const validRow = (
@@ -23,30 +22,6 @@ const validRow = (
     return reltab.opIsUnary(op) || value != null;
   }
   return false;
-};
-
-const mkColValsLoader = (
-  viewState: ViewState,
-  columnId: string
-): OptionsLoader => {
-  const dbc = viewState.dbc;
-  const baseQuery = viewState.baseQuery;
-  return async (input: string): Promise<OptionsRet> => {
-    let dq = baseQuery.distinct(columnId);
-    if (input.length > 0) {
-      dq = dq.filter(reltab.and().contains(col(columnId), constVal(input)));
-    }
-    const qres = await dbc.evalQuery(dq, 0, 50);
-    const colData = qres.rowData
-      .map((r) => r[columnId])
-      .filter((v) => v != null);
-    const options: Option[] = colData.map((cv) => ({
-      value: cv as string,
-      label: cv as string,
-    }));
-    console.log('colValsLoader: input: "', input, '", returning: ', options);
-    return options;
-  };
 };
 
 const mkRelExp = (
@@ -243,62 +218,56 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     if (valInput == null) {
       const compVal = value ? value : ""; // eslint-disable-line
       if (op === "IN" || op === "NOTIN") {
-        const loader = mkColValsLoader(appState.viewState, columnId);
-
-        /* Custom styles to get react-async-select to have equal
-         * row-height to rest of predicate row.
-         * Borrowed from:
-         * https://stackoverflow.com/a/60912805
-         */
-        const selectHeight = "28px";
-        const customStyles = {
-          control: (provided: any, state: any) => ({
-            ...provided,
-            background: "#fff",
-            borderColor: "#9e9e9e",
-            minHeight: selectHeight,
-            boxShadow: state.isFocused ? null : null,
-          }),
-
-          valueContainer: (provided: any, state: any) => ({
-            ...provided,
-            minHeight: selectHeight,
-            padding: "0 6px",
-          }),
-
-          input: (provided: any, state: any) => ({
-            ...provided,
-            margin: "0px",
-          }),
-          indicatorSeparator: (state: any) => ({
-            display: "none",
-          }),
-          indicatorsContainer: (provided: any, state: any) => ({
-            ...provided,
-            height: selectHeight,
-          }),
+        // Excel-style checklist (shared with the column header popup):
+        // values with row counts, search, select all, paste a list.
+        const selValues: string[] = Array.isArray(compVal)
+          ? compVal.map((o: Option) => o.value)
+          : [];
+        const selection: ChecklistSelection = {
+          base: "none",
+          toggled: new Set(selValues),
+          empty: false,
         };
-
-        /* Adding 'key' here as proposed workaround for
-         * https://github.com/JedWatson/react-select/issues/1771
-         */
+        const summary =
+          selValues.length === 0
+            ? "Pilih nilai..."
+            : `${selValues.length.toLocaleString("id-ID")} nilai: ` +
+              selValues.slice(0, 3).join("; ") +
+              (selValues.length > 3 ? "; …" : "");
         valInput = (
-          <AsyncSelect
-            className="filter-editor-value"
-            classNamePrefix="filter-editor-value"
-            name="in-op"
-            value={compVal}
-            key={compVal.length}
-            getOptionLabel={(opt) => opt.label}
-            getOptionValue={(opt) => opt.value}
-            isMulti
-            cacheOptions
-            defaultOptions
-            closeMenuOnSelect={false}
-            loadOptions={loader}
-            onChange={(val) => handleSelectChange(val)}
-            styles={customStyles}
-          />
+          <Popover2
+            placement="bottom-start"
+            minimal
+            content={
+              <div className="filter-editor-checklist">
+                <ValueChecklist
+                  dbc={appState.viewState.dbc}
+                  sourceQuery={appState.viewState.baseQuery}
+                  columnId={columnId}
+                  selection={selection}
+                  showEmpty={false}
+                  allMeansEverything={false}
+                  autoFocus
+                  onChange={(sel) =>
+                    handleSelectChange(
+                      Array.from(sel.toggled).map((v) => ({
+                        value: v,
+                        label: v,
+                      }))
+                    )
+                  }
+                />
+              </div>
+            }
+          >
+            <Button
+              className="filter-editor-value filter-editor-in-button"
+              small
+              rightIcon="caret-down"
+              title={selValues.join("\n")}
+              text={summary}
+            />
+          </Popover2>
         );
       } else {
         valInput = (

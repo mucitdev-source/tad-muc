@@ -17,6 +17,7 @@ require("../less/footer.less");
 
 require("../less/filterEditor.less");
 require("../less/delayedCalcFooter.less");
+require("../less/gridTools.less");
 
 export { initAppState } from "./actions";
 export * from "./AppState";

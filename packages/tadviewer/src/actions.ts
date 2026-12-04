@@ -21,6 +21,96 @@ import {
 } from "reltab";
 import * as util from "./util";
 import { QueryView } from "./QueryView";
+import {
+  applyColumnTypes,
+  ColumnTypesMap,
+  dropTypeDependentSettings,
+  isColumnTypeChoice,
+  queryColumnsOf,
+  sanitizeColumnTypes,
+} from "./columnTypes";
+
+/** base query / schema of the view: the data source's with type overrides applied */
+const resolveBaseQuery = async (
+  dbc: DataSourceConnection,
+  rawBaseQuery: reltab.QueryExp,
+  rawBaseSchema: reltab.Schema,
+  columnTypes: ColumnTypesMap | undefined,
+  showRecordCount: boolean
+): Promise<{ baseQuery: reltab.QueryExp; baseSchema: reltab.Schema }> => {
+  const types = columnTypes ?? {};
+  if (Object.keys(types).length === 0) {
+    return { baseQuery: rawBaseQuery, baseSchema: rawBaseSchema };
+  }
+  const baseQuery = applyColumnTypes(
+    rawBaseQuery,
+    queryColumnsOf(rawBaseSchema, showRecordCount),
+    rawBaseSchema,
+    types
+  );
+  const baseSchema = await aggtree.getBaseSchema(
+    dbc,
+    baseQuery,
+    showRecordCount
+  );
+  return { baseQuery, baseSchema };
+};
+
+/**
+ * MUC: treat a column as another data type (null: back to the type read from
+ * the file). Filters, aggregate and format of that column are reset, since
+ * they were made for the old type.
+ */
+export const setColumnType = async (
+  cid: string,
+  sqlTypeName: string | null,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const st = mutableGet(stateRef);
+  const vs = st.viewState;
+  if (!vs || !vs.rawBaseQuery || !vs.rawBaseSchema) return;
+  const queryCols = queryColumnsOf(vs.rawBaseSchema, st.showRecordCount);
+  if (!queryCols.includes(cid)) return;
+  if (sqlTypeName !== null && !isColumnTypeChoice(sqlTypeName)) return;
+
+  const nextTypes: ColumnTypesMap = { ...(vs.viewParams.columnTypes ?? {}) };
+  const origType = vs.rawBaseSchema.columnType(cid).sqlTypeName;
+  if (sqlTypeName === null || sqlTypeName === origType) {
+    delete nextTypes[cid];
+  } else {
+    nextTypes[cid] = sqlTypeName;
+  }
+
+  const { baseQuery, baseSchema } = await resolveBaseQuery(
+    vs.dbc,
+    vs.rawBaseQuery,
+    vs.rawBaseSchema,
+    nextTypes,
+    st.showRecordCount
+  );
+
+  update(stateRef, (s: AppState): AppState => {
+    const cur = s.viewState;
+    // the view was replaced (another file opened) while the schema was fetched
+    if (cur.rawBaseQuery !== vs.rawBaseQuery) return s;
+    const vp = cur.viewParams;
+    const { filterExp, aggMap } = dropTypeDependentSettings(
+      vp.filterExp,
+      vp.aggMap,
+      cid
+    );
+    const nextVp = vp
+      .set("columnTypes", nextTypes)
+      .set("filterExp", filterExp)
+      .set("aggMap", aggMap)
+      .set("columnFormats", vp.columnFormats.delete(cid)) as ViewParams;
+    const nextVs = cur
+      .set("baseQuery", baseQuery)
+      .set("baseSchema", baseSchema)
+      .set("viewParams", nextVp) as ViewState;
+    return s.set("viewState", nextVs) as AppState;
+  });
+};
 
 export async function initAppState(
   rtc: reltab.ReltabConnection,
@@ -102,6 +192,8 @@ export const setQueryView = async (
     dbc: dsc,
     baseSchema,
     baseQuery,
+    rawBaseSchema: baseSchema,
+    rawBaseQuery: baseQuery,
     viewParams: initialViewParams,
     initialViewParams,
   });
@@ -140,15 +232,15 @@ export const replaceCurrentView = async (
 
   // console.log("replaceCurrentView: queryTableName: ", dsPath, queryTableName);
 
-  const baseQuery = reltab.tableQuery(queryTableName);
-  const baseSchema = await aggtree.getBaseSchema(
+  const rawBaseQuery = reltab.tableQuery(queryTableName);
+  const rawBaseSchema = await aggtree.getBaseSchema(
     dbc,
-    baseQuery,
+    rawBaseQuery,
     appState.showRecordCount
   );
 
   // start off with all columns displayed:
-  const displayColumns = baseSchema.columns.slice();
+  const displayColumns = rawBaseSchema.columns.slice();
 
   const openPaths = new PathTree();
   if (!viewParams) {
@@ -156,14 +248,31 @@ export const replaceCurrentView = async (
       displayColumns,
       openPaths,
     });
+  } else {
+    // column types saved in a .tad file: keep only known types of existing columns
+    const queryCols = queryColumnsOf(rawBaseSchema, appState.showRecordCount);
+    viewParams = viewParams.set(
+      "columnTypes",
+      sanitizeColumnTypes(viewParams.columnTypes, queryCols)
+    ) as ViewParams;
   }
   const initialViewParams = viewParams;
+
+  const { baseQuery, baseSchema } = await resolveBaseQuery(
+    dbc,
+    rawBaseQuery,
+    rawBaseSchema,
+    viewParams.columnTypes,
+    appState.showRecordCount
+  );
 
   const viewState = new ViewState({
     dbc,
     dsPath,
     baseSchema,
     baseQuery,
+    rawBaseSchema,
+    rawBaseQuery,
     viewParams,
     initialViewParams,
   });
