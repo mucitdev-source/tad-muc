@@ -172,15 +172,44 @@ const init = async () => {
     );
     const tRender = performance.now();
     log.debug("Time to initial render: ", (tRender - tStart) / 1000, " sec");
-    pivotRequester = new PivotRequester(stateRef);
+    // MUC: query errors are shown to the user (non-fatal) instead of only
+    // being logged; the same message is not repeated within a few seconds.
+    let lastQueryError = { msg: "", at: 0 };
+    const showQueryError = (err: Error) => {
+      const msg = err?.message ?? String(err);
+      const now = Date.now();
+      if (msg === lastQueryError.msg && now - lastQueryError.at < 5000) {
+        return;
+      }
+      lastQueryError = { msg, at: now };
+      remoteErrorDialog("Query Error", msg, false);
+    };
+    pivotRequester = new PivotRequester(stateRef, showQueryError);
 
-    const openParams = (window as any).openParams as OpenParams | undefined;
-    await openFromOpenParams(openParams, stateRef);
+    // MUC: open parameters come from the main process over IPC (see
+    // appWindow.ts "getOpenParams"), not from the command line.
+    const openParams = ((await tadApi.invoke("getOpenParams")) ?? undefined) as
+      | OpenParams
+      | undefined;
+    try {
+      await openFromOpenParams(openParams, stateRef);
+    } catch (e) {
+      const err = e as any;
+      remoteErrorDialog("Error Opening File", err?.message ?? String(err), false);
+    }
 
     tadApi.on("request-serialize-app-state", (req) => {
       const { requestId } = req;
       const curState = mutableGet(stateRef);
       const viewState = curState.viewState;
+      if (viewState == null) {
+        // empty window: nothing to save
+        tadApi.send("response-serialize-app-state", {
+          requestId,
+          contents: null,
+        });
+        return;
+      }
       const { dsPath } = viewState;
       const viewParamsJS = (viewState.viewParams as any).toJS(); // weird typing issue with immmutable
       const serState = {
@@ -199,14 +228,25 @@ const init = async () => {
       // console.log("got request-serialize-filter-query: ", req);
       const { requestId } = req;
       const curState = mutableGet(stateRef);
-      const baseQuery = curState.viewState.baseQuery;
-      const viewParams = curState.viewState.viewParams;
-      const filterRowCount = curState.viewState.queryView!.filterRowCount;
+      const viewState = curState.viewState;
+      if (viewState == null || viewState.queryView == null) {
+        // empty window (or still loading): nothing to export
+        tadApi.send("response-serialize-filter-query", {
+          requestId,
+          contents: null,
+        });
+        return;
+      }
+      const baseQuery = viewState.baseQuery;
+      const viewParams = viewState.viewParams;
+      const filterRowCount = viewState.queryView.filterRowCount;
       const queryObj = {
         query: baseQuery.filter(viewParams.filterExp),
         filterRowCount,
+        // MUC: export runs on this window's own data source
+        sourceId: viewState.dbc.sourceId,
       };
-      const contents = JSON.stringify(queryObj, null, 2);
+      const contents = JSON.stringify(queryObj);
       tadApi.send("response-serialize-filter-query", {
         requestId,
         contents,
@@ -237,7 +277,13 @@ const init = async () => {
     });
     tadApi.on("open-file", (req) => {
       const { openParams } = req;
-      openFromOpenParams(openParams, stateRef);
+      openFromOpenParams(openParams, stateRef).catch((err) =>
+        remoteErrorDialog(
+          "Error Opening File",
+          err?.message ?? String(err),
+          false
+        )
+      );
     });
 
     document.addEventListener("copy", function (e) {});

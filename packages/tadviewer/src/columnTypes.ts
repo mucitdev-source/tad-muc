@@ -82,10 +82,16 @@ export const applyColumnTypes = (
   const targets = queryColumns.filter((c) => types[c] !== undefined);
   if (targets.length === 0) return rawQuery;
   let q = rawQuery;
+  // MUC: a prefix that no column of the query already starts with
+  const allCols = new Set(queryColumns.concat(rawSchema.columns));
+  let prefix = TMP_PREFIX;
+  while (Array.from(allCols).some((c) => c.startsWith(prefix))) {
+    prefix = "_" + prefix;
+  }
   const tmpOf: { [cid: string]: string } = {};
   targets.forEach((cid, i) => {
     const choice = choiceOf(types[cid])!;
-    const tmp = TMP_PREFIX + i;
+    const tmp = prefix + i;
     tmpOf[cid] = tmp;
     const ct = new reltab.ColumnType(choice.castTo, choice.kind);
     q = q.extend(tmp, reltab.cast(reltab.col(cid), ct, true), {

@@ -119,12 +119,19 @@ const textOpToSqlWhere = (
 
   if (op === "IN" || op === "NOTIN") {
     const inVals: Array<string> = rhs.val as any;
+    // MUC: "IN ()" is a syntax error; an empty list matches nothing (IN) or
+    // everything (NOT IN).
+    if (inVals.length === 0) {
+      return op === "IN" ? "(1 = 0)" : "(1 = 1)";
+    }
     const inStr = inVals.map((v) => sqlStringLiteral(dialect, v)).join(", ");
     ret = valExpToSqlStr(dialect, lhs) + " " + negStr + "IN (" + inStr + ")";
   } else {
     // assume match operator:
     let matchStr = "";
-    const rhsStr: string = rhs.val as any;
+    // MUC: the search text is literal: escape the LIKE wildcards % and _
+    // (and the escape character itself) and declare the escape below.
+    const rhsStr: string = String(rhs.val as any).replace(/[\\%_]/g, "\\$&");
 
     switch (op) {
       case "BEGINS":
@@ -151,7 +158,9 @@ const textOpToSqlWhere = (
       " " +
       negStr +
       "ILIKE " +
-      sqlStringLiteral(dialect, matchStr);
+      sqlStringLiteral(dialect, matchStr) +
+      " ESCAPE " +
+      sqlStringLiteral(dialect, "\\");
   }
 
   return ret;

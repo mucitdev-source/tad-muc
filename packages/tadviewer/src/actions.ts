@@ -20,9 +20,11 @@ import {
   FilterExp,
 } from "reltab";
 import * as util from "./util";
+import { subExpColumn } from "./columnFilter";
 import { QueryView } from "./QueryView";
 import {
   applyColumnTypes,
+  columnTypeChoice,
   ColumnTypesMap,
   dropTypeDependentSettings,
   isColumnTypeChoice,
@@ -61,7 +63,24 @@ const resolveBaseQuery = async (
  * the file). Filters, aggregate and format of that column are reset, since
  * they were made for the old type.
  */
-export const setColumnType = async (
+// MUC: type changes run one after another, each starting from the state the
+// previous one produced; otherwise changing column A and then quickly B
+// computed B from the old types and dropped A.
+let columnTypeQueue: Promise<void> = Promise.resolve();
+
+export const setColumnType = (
+  cid: string,
+  sqlTypeName: string | null,
+  stateRef: StateRef<AppState>
+): Promise<void> => {
+  const run = columnTypeQueue.then(() =>
+    setColumnTypeNow(cid, sqlTypeName, stateRef)
+  );
+  columnTypeQueue = run.catch(() => {});
+  return run;
+};
+
+const setColumnTypeNow = async (
   cid: string,
   sqlTypeName: string | null,
   stateRef: StateRef<AppState>
@@ -75,7 +94,13 @@ export const setColumnType = async (
 
   const nextTypes: ColumnTypesMap = { ...(vs.viewParams.columnTypes ?? {}) };
   const origType = vs.rawBaseSchema.columnType(cid).sqlTypeName;
-  if (sqlTypeName === null || sqlTypeName === origType) {
+  // a choice that converts to the file's own type (INTEGER on BIGINT, ...)
+  // is the same as no override
+  if (
+    sqlTypeName === null ||
+    sqlTypeName === origType ||
+    columnTypeChoice(sqlTypeName)?.castTo === origType
+  ) {
     delete nextTypes[cid];
   } else {
     nextTypes[cid] = sqlTypeName;
@@ -99,11 +124,20 @@ export const setColumnType = async (
       vp.aggMap,
       cid
     );
-    const nextVp = vp
+    let nextVp = vp
       .set("columnTypes", nextTypes)
       .set("filterExp", filterExp)
       .set("aggMap", aggMap)
       .set("columnFormats", vp.columnFormats.delete(cid)) as ViewParams;
+    // MUC: open pivot nodes below a re-typed pivot column hold values of the
+    // old type; close them (keep the levels above that column)
+    const pivotIdx = vp.vpivots.indexOf(cid);
+    if (pivotIdx !== -1) {
+      nextVp = nextVp.set(
+        "openPaths",
+        vp.openPaths.trimToDepth(pivotIdx)
+      ) as ViewParams;
+    }
     const nextVs = cur
       .set("baseQuery", baseQuery)
       .set("baseSchema", baseSchema)
@@ -297,7 +331,7 @@ export const openDataSourcePath = async (
     appState.viewState?.viewParams !== appState.viewState?.initialViewParams;
 
   if (modifiedViewParams) {
-    setViewConfirmDialogOpen(true, path, stateRef);
+    setViewConfirmDialogOpen(true, path, stateRef, viewParams ?? null);
   } else {
     try {
       await startAppLoadingTimer(stateRef);
@@ -584,14 +618,14 @@ export const setExportProgressDialogOpen = (
   exportPathBaseName: string,
   stateRef: StateRef<AppState>
 ) => {
-  console.log("exportProgressDialogOpen: ", exportPathBaseName);
-  update(
-    stateRef,
-    (s) =>
-      s
-        .set("exportProgressDialogOpen", openState)
-        .set("exportPathBaseName", exportPathBaseName) as AppState
-  );
+  update(stateRef, (s) => {
+    let ns = s
+      .set("exportProgressDialogOpen", openState)
+      .set("exportPathBaseName", exportPathBaseName) as AppState;
+    // MUC: a new export starts at 0% (not at the 100% of the previous one)
+    if (openState) ns = ns.set("exportPercent", 0) as AppState;
+    return ns;
+  });
 };
 export const setExportFormat = (
   exportFormat: ExportFormat,
@@ -610,14 +644,16 @@ export const setExportPath = (
 export const setViewConfirmDialogOpen = (
   openState: boolean,
   path: DataSourcePath | null,
-  stateRef: StateRef<AppState>
+  stateRef: StateRef<AppState>,
+  viewParams: ViewParams | null = null
 ) => {
   update(
     stateRef,
     (s) =>
       s
         .set("viewConfirmDialogOpen", openState)
-        .set("viewConfirmSourcePath", path) as AppState
+        .set("viewConfirmSourcePath", path)
+        .set("viewConfirmViewParams", viewParams) as AppState
   );
 };
 
@@ -656,15 +692,11 @@ export const setHistogramBrushFilter = (
         return;
       }
       // drop any previous mentions of colId from the filter expression:
-      const cleanOpArgs = prevFE.opArgs.filter((subExp: SubExp) => {
-        if (subExp.expType === "BinRelExp") {
-          const lhs = subExp.lhs;
-          if (lhs.expType === "ColRef" && lhs.colName === colId) {
-            return false;
-          }
-        }
-        return true;
-      });
+      // MUC: also grouped conditions on that column (header popup filters
+      // such as "(c IN (...) OR c IS NULL)") and IS NULL conditions
+      const cleanOpArgs = prevFE.opArgs.filter(
+        (subExp: SubExp) => subExpColumn(subExp) !== colId
+      );
       baseFE = new FilterExp("AND", cleanOpArgs);
     } else {
       baseFE = and();

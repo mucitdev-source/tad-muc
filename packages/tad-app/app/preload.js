@@ -8,21 +8,15 @@
  */
 const { contextBridge, ipcRenderer } = require("electron");
 
-// openParams are appended to process.argv via webPreferences.additionalArguments.
-// In a sandboxed renderer process.argv comes from Chromium's command line, and
-// on Windows Chromium lower-cases switch names ("--tadopenparams="), so the
-// prefix must be matched case-insensitively. The JSON value keeps its case.
-const ARG_PREFIX = "--tadopenparams=";
-let openParams = null;
-for (const arg of process.argv) {
-  if (arg.toLowerCase().startsWith(ARG_PREFIX)) {
-    openParams = JSON.parse(arg.slice(ARG_PREFIX.length));
-  }
-}
+// MUC: the page asks the main process for its open parameters with
+// tadApi.invoke("getOpenParams"). They used to be passed on the command line
+// (webPreferences.additionalArguments), which Windows limits to 32 KB, so a
+// large .tad file could not be opened.
 
 // request/response calls (ipcRenderer.invoke -> ipcMain.handle)
 const INVOKE_CHANNELS = new Set([
   "initMain",
+  "getOpenParams",
   "errorDialog",
   "newWindowFromDSPath",
   // reltab remote data source API (see reltab/src/remote/server.ts)
@@ -57,8 +51,6 @@ const RECEIVE_CHANNELS = new Set([
   "export-progress",
   "open-file",
 ]);
-
-contextBridge.exposeInMainWorld("openParams", openParams);
 
 contextBridge.exposeInMainWorld("tadApi", {
   invoke: (channel, ...args) => {

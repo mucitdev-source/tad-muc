@@ -58,6 +58,50 @@ const { CellRangeSelector, CellSelectionModel, CellCopyManager, AutoTooltips } =
 
 export type OpenURLFn = (url: string) => void;
 
+/*
+ * MUC: SlickGrid / aggtree helper columns. Upstream treated every column
+ * whose name starts with "_" as internal, so data columns such as _kode or
+ * _amount were left out of quick copy, had no header filter and vanished
+ * after a column drag. A column of the data itself (userColumns) is never
+ * internal.
+ */
+const INTERNAL_GRID_COLUMNS = new Set([
+  "_id",
+  "_parentId",
+  "_pivot",
+  "_depth",
+  "_isLeaf",
+  "_isOpen",
+  "_isRoot",
+]);
+export const isInternalGridColumn = (
+  colId: string,
+  userColumns?: ReadonlySet<string> | null
+): boolean => {
+  if (userColumns != null && userColumns.has(colId)) return false;
+  return (
+    INTERNAL_GRID_COLUMNS.has(colId) ||
+    /^_path\d+$/.test(colId) ||
+    /^_sortVal_\d+(_\d+)?$/.test(colId)
+  );
+};
+
+const userColumnSet = (props: DataGridProps): Set<string> =>
+  new Set(props.baseColumns ?? props.displayColumns ?? []);
+
+/** focus or an open popup/dialog means keyboard shortcuts are not ours */
+const OVERLAY_SELECTOR =
+  ".bp4-dialog, .bp4-popover2, .bp4-popover, .tad-column-filter-popup";
+const overlayActive = (target: EventTarget | null): boolean => {
+  const inOverlay = (el: any) =>
+    el != null && typeof el.closest === "function" && el.closest(OVERLAY_SELECTOR) != null;
+  if (inOverlay(target) || inOverlay(document.activeElement)) return true;
+  return (
+    document.querySelector(".tad-column-filter-popup") != null ||
+    document.querySelector(".bp4-overlay-open .bp4-dialog") != null
+  );
+};
+
 let divCounter = 0;
 
 const genContainerId = (): string => `epGrid${divCounter++}`;
@@ -126,11 +170,12 @@ const getColWidth = (
 ) => {
   const { schema } = dataView;
   let sf: (val: any) => string;
-  if (schema.columnIndex(cnm)) {
+  // MUC: index 0 (the first column) is a valid index too
+  if (schema.columnIndex(cnm) != null) {
     const cf = getColumnFormatter(schema, cnm);
-    sf = (val: any) => cf(val) ?? val.toString();
+    sf = (val: any) => cf(val) ?? String(val);
   } else {
-    sf = (val: any) => val.toString();
+    sf = (val: any) => String(val);
   }
   let colWidth;
   const offset = dataView.getOffset();
@@ -255,13 +300,9 @@ interface NumericColumnHistogramProps {
   ) => void;
 }
 
-// gross hack to round to two decimal places:
-function round(value: number, decimals: number): number {
-  return Number(
-    Math.round(Number(value.toString() + "e" + decimals.toString())) +
-      "e-" +
-      decimals
-  );
+// MUC: the string "e" trick returned NaN for values like 1e-7
+export function round(value: number, decimals: number): number {
+  return Number(value.toFixed(decimals));
 }
 const NumericColumnHistogram = ({
   colType,
@@ -399,8 +440,9 @@ const createGrid = (
   dataView: any,
   props: DataGridProps,
   copyApi: CopyApi,
-  headerFilterApi: HeaderFilterApi
-) => {
+  headerFilterApi: HeaderFilterApi,
+  getProps: () => DataGridProps
+): { grid: any; dispose: () => void } => {
   const {
     histoMap,
     onViewportChanged,
@@ -422,6 +464,8 @@ const createGrid = (
   const selectionModel = new CellSelectionModel();
   grid.setSelectionModel(selectionModel);
   selectionModel.onSelectedRangesChanged.subscribe((e: any, args: any) => {
+    // MUC: SlickGrid sends an empty list when the selection is cleared
+    if (!args || args.length === 0 || args[0] == null) return;
     const { fromCell, toCell, fromRow, toRow } = args[0];
 
     const selectedColumns = grid
@@ -532,12 +576,37 @@ const createGrid = (
     updateViewportDebounced();
   });
 
+  // MUC: one React root per histogram header cell, unmounted when the cell
+  // is re-rendered or destroyed and when the grid is disposed (leaked
+  // before). Unmounting is deferred: SlickGrid may call us during a React
+  // commit, where a synchronous unmount warns.
+  const histoRoots = new Map<HTMLElement, ReactDOM.Root>();
+  const releaseRoot = (node: HTMLElement) => {
+    const old = histoRoots.get(node);
+    if (old) {
+      histoRoots.delete(node);
+      setTimeout(() => old.unmount(), 0);
+    }
+  };
+  grid.onBeforeHeaderRowCellDestroy?.subscribe((e: any, { node }: any) => {
+    releaseRoot(node);
+  });
+
   grid.onHeaderRowCellRendered.subscribe((e: any, { node, column }: any) => {
-    console.log("onHeaderRowCellRendered: ", column);
-    if (dataView && histoMap && histoMap[column.id]) {
-      const histo = histoMap[column.id];
-      const colType = dataView.schema.columnType(column.id);
-      const root = ReactDOM.createRoot(node);
+    releaseRoot(node);
+    const latestHistoMap = getProps().histoMap ?? histoMap;
+    if (dataView && latestHistoMap && latestHistoMap[column.id]) {
+      const histo = latestHistoMap[column.id];
+      const dv = getProps().dataView ?? dataView;
+      if (dv.schema.columnMetadata[column.id] == null) return;
+      const colType = dv.schema.columnType(column.id);
+      // a fresh child: the old root may still own `node` until it unmounts
+      node.textContent = "";
+      const host = document.createElement("div");
+      host.className = "tad-histo-host";
+      node.appendChild(host);
+      const root = ReactDOM.createRoot(host);
+      histoRoots.set(node, root);
       root.render(
         <NumericColumnHistogram
           histData={histo}
@@ -547,8 +616,6 @@ const createGrid = (
         />
       );
       node.classList.add("slick-editable");
-    } else {
-      console.log("*** no histo for column: ", column.id);
     }
   });
 
@@ -601,9 +668,11 @@ const createGrid = (
   const handleGridClick = (e: any, args: any) => {
     // log.info("onGridClick: ", e, args);
     const columns = grid.getColumns();
-    const col = columns[args.cell];
+    const col = columns[args?.cell];
     // log.info("onGridClick: column: ", col);
-    var item = grid.getDataItem(args.row);
+    var item = grid.getDataItem(args?.row);
+    // MUC: clicks on an empty area / a row that is not loaded
+    if (!col || !item) return;
 
     onGridClick?.(args.row, args.cell, item, col.id, item[col.id]);
   };
@@ -612,16 +681,23 @@ const createGrid = (
 
   grid.onColumnsReordered.subscribe((e: any, args: any) => {
     const cols = grid.getColumns();
+    const userCols = userColumnSet(getProps());
     const displayColIds = cols
       .map((c: any) => c.field)
-      .filter((cid: any) => cid[0] !== "_");
-    onSetColumnOrder?.(displayColIds);
+      .filter((cid: any) => !isInternalGridColumn(String(cid), userCols));
+    getProps().onSetColumnOrder?.(displayColIds);
   });
 
   // load the first page
   grid.onViewportChanged.notify();
 
-  return grid;
+  const dispose = () => {
+    updateViewportDebounced.cancel();
+    for (const node of Array.from(histoRoots.keys())) {
+      releaseRoot(node);
+    }
+  };
+  return { grid, dispose };
 };
 
 interface GridState {
@@ -629,7 +705,48 @@ interface GridState {
   colWidthsMap: ColWidthMap | null;
   slickColMap: any;
   containerId: string;
+  /** data columns the widths were computed for (MUC) */
+  widthsKey?: string;
+  dispose?: () => void;
 }
+
+/** MUC: destroy a grid and everything attached to it */
+const disposeGridState = (gs: GridState | null) => {
+  if (!gs) return;
+  try {
+    gs.dispose?.();
+    gs.grid?.destroy?.();
+  } catch (e) {
+    console.warn("disposeGridState: ", e);
+  }
+};
+
+/*
+ * MUC: column widths follow the data. When another file / table is shown
+ * (different data columns) the old widths are dropped; columns without a
+ * width get one as soon as rows are loaded.
+ */
+const refreshColWidths = (
+  gs: GridState,
+  getColumnFormatter: (schema: reltab.Schema, cid: string) => CellFormatter,
+  dataView: PagedDataView,
+  userCols: ReadonlySet<string>
+) => {
+  const dataCols = dataView.schema.columns.filter(
+    (c) => !isInternalGridColumn(c, userCols)
+  );
+  const key = dataCols.join("\u0000");
+  if (gs.widthsKey !== key || gs.colWidthsMap == null) {
+    gs.colWidthsMap = {};
+    gs.widthsKey = key;
+  }
+  if (dataView.getItemCount() === 0) return;
+  for (const cid of dataView.schema.columns) {
+    if (gs.colWidthsMap[cid] == null) {
+      gs.colWidthsMap[cid] = getColWidth(getColumnFormatter, dataView, cid);
+    }
+  }
+};
 
 const updateColWidth = (
   gs: GridState,
@@ -651,8 +768,11 @@ const getGridCols = (
   dataView: PagedDataView,
   displayColumns: string[]
 ) => {
-  let gridCols = displayColumns.map((cid) => gs.slickColMap[cid]);
-  if (isPivoted) {
+  // MUC: skip columns the current data does not have (yet)
+  let gridCols = displayColumns
+    .map((cid) => gs.slickColMap[cid])
+    .filter((gc) => gc != null);
+  if (isPivoted && gs.slickColMap["_pivot"] != null) {
     updateColWidth(gs, getColumnFormatter, dataView!, "_pivot");
     let pivotCol = gs.slickColMap["_pivot"];
     gridCols.unshift(pivotCol);
@@ -683,6 +803,7 @@ const updateGrid = (gs: GridState, props: DataGridProps) => {
     sortKey,
   } = props;
 
+  refreshColWidths(gs, getColumnFormatter, dataView!, userColumnSet(props));
   gs.slickColMap = mkSlickColMap(
     dataView!.schema,
     getColumnFormatter,
@@ -727,7 +848,8 @@ const createGridState = (
   containerId: string,
   props: DataGridProps,
   copyApi: CopyApi,
-  headerFilterApi: HeaderFilterApi
+  headerFilterApi: HeaderFilterApi,
+  getProps: () => DataGridProps
 ): GridState => {
   const {
     dataView,
@@ -745,15 +867,20 @@ const createGridState = (
     displayColumns,
   } = props;
 
-  const colWidthsMap = getInitialColWidthsMap(getColumnFormatter, dataView!);
-  const slickColMap = mkSlickColMap(
+  const gs: GridState = {
+    grid: null,
+    colWidthsMap: null,
+    slickColMap: null,
+    containerId,
+  };
+  refreshColWidths(gs, getColumnFormatter, dataView!, userColumnSet(props));
+  gs.slickColMap = mkSlickColMap(
     dataView!.schema,
     getColumnFormatter,
     getColumnCssClassName,
     pivotColumnDisplayName ?? "",
-    colWidthsMap
+    gs.colWidthsMap!
   );
-  const gs = { grid: null, colWidthsMap, slickColMap, containerId };
 
   const gridCols = getGridCols(
     gs,
@@ -763,14 +890,17 @@ const createGridState = (
     dataView!,
     displayColumns
   );
-  gs.grid = createGrid(
+  const { grid, dispose } = createGrid(
     containerId,
     gridCols,
     dataView,
     props,
     copyApi,
-    headerFilterApi
+    headerFilterApi,
+    getProps
   );
+  gs.grid = grid;
+  gs.dispose = dispose;
   return gs;
 };
 
@@ -788,6 +918,7 @@ interface TooBigInfo {
 }
 
 const fmtId = (n: number) => n.toLocaleString("id-ID");
+const MI = 1024 * 1024;
 
 /** Columns of the grid that hold data (skip internal _id, _depth, ...). */
 const copyColumnsOf = (
@@ -798,9 +929,9 @@ const copyColumnsOf = (
   const ret: CopyColumn[] = [];
   for (const gc of gridCols) {
     const id: string = gc.id;
-    if (id === "_pivot") {
+    if (id === "_pivot" && !userColumnSet(props).has(id)) {
       ret.push({ id, displayName: props.pivotColumnDisplayName ?? "Pivot" });
-    } else if (!id.startsWith("_")) {
+    } else if (!isInternalGridColumn(id, userColumnSet(props))) {
       const hasCol = schema != null && schema.columnMetadata[id] != null;
       ret.push({
         id,
@@ -859,6 +990,9 @@ export interface DataGridProps {
   filteredColumnIds?: Set<string>;
   /** show the header filter icon; called with the icon's screen rect */
   onHeaderFilterClick?: (columnId: string, rect: DOMRect) => void;
+  /** columns of the data (base schema): never treated as internal, even
+   * when their name starts with "_" */
+  baseColumns?: string[];
 }
 
 export const DataGrid: React.FunctionComponent<DataGridProps> = (
@@ -930,7 +1064,20 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
       p
     );
     const nRows = r.toRow - r.fromRow + 1;
-    if (columns.length === 0 || nRows <= 0) return;
+    if (columns.length === 0) {
+      showToast("Tidak ada kolom untuk disalin.", "warning");
+      return;
+    }
+    if (nRows <= 0) {
+      // MUC: an empty result still copies its header row (as Excel does)
+      if (withHeader) {
+        p.clipboard.writeText(headerRow(columns) + "\r\n");
+        showToast(`0 baris × ${fmtId(columns.length)} kolom disalin (header saja)`);
+      } else {
+        showToast("Tidak ada baris untuk disalin.", "warning");
+      }
+      return;
+    }
 
     if (nRows > EXCEL_MAX_DATA_ROWS) {
       setTooBig({ reason: "rows", rowCount: nRows });
@@ -1065,8 +1212,9 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
     filterState: (colId) => {
       const p = propsRef.current;
       if (!p.onHeaderFilterClick) return "none";
-      if (colId === "_pivot") return "disabled";
-      if (colId.startsWith("_")) return "none";
+      const userCols = userColumnSet(p);
+      if (colId === "_pivot" && !userCols.has(colId)) return "disabled";
+      if (isInternalGridColumn(colId, userCols)) return "none";
       return p.filteredColumnIds?.has(colId) ? "on" : "off";
     },
     open: (colId, rect) => propsRef.current.onHeaderFilterClick?.(colId, rect),
@@ -1081,9 +1229,24 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
     const onCopy = (e: ClipboardEvent) => {
       if (propsRef.current.embedded) return;
       if (isEditableTarget(document.activeElement)) return;
+      // MUC: copying inside a dialog / popup is not a grid copy
+      if (overlayActive(e.target)) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
+      // we write the clipboard ourselves; no default copy on top of it
+      e.preventDefault();
       copyApiRef.current.copySelection();
+    };
+
+    // MUC: grid cell links have no inline onclick (CSP); cancel the default
+    // navigation here. The grid click handler opens the URL through openURL.
+    const onLinkClick = (e: MouseEvent) => {
+      const t = e.target as Element | null;
+      const a = t && typeof t.closest === "function" ? t.closest("a.tad-cell-link") : null;
+      const el = containerEl();
+      if (a && el && el.contains(a)) {
+        e.preventDefault();
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1092,6 +1255,8 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
       const key = e.key.toLowerCase();
       if (e.shiftKey && key === "c") {
         if (!containerEl()) return;
+        // MUC: not while a dialog (Export, ...) or a filter popup is open
+        if (overlayActive(e.target)) return;
         // Listener runs in the capture phase: stop the event here so
         // SlickGrid's CellCopyManager (which ignores Shift) does not treat it
         // as a plain Ctrl+C and copy only the active cell first.
@@ -1108,11 +1273,26 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
     };
     document.addEventListener("copy", onCopy);
     document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("click", onLinkClick, true);
+    document.addEventListener("auxclick", onLinkClick, true);
     return () => {
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("click", onLinkClick, true);
+      document.removeEventListener("auxclick", onLinkClick, true);
     };
   }, []);
+
+  // MUC: destroy the grid (and histogram roots, timers) on unmount
+  const gridStateRef = useRef<GridState | null>(null);
+  React.useEffect(
+    () => () => {
+      disposeGridState(gridStateRef.current);
+      gridStateRef.current = null;
+      gridRef.current = null;
+    },
+    []
+  );
 
   React.useLayoutEffect(() => {
     let gs = gridState;
@@ -1124,12 +1304,16 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
       (prevShowColumnHistograms.current !== showColumnHistograms && histoMap)
     ) {
       // log.debug("RawGridPane: creating grid state");
+      // MUC: the previous grid is destroyed first (it used to be left behind)
+      disposeGridState(gs);
       gs = createGridState(
         containerIdRef.current,
         props,
         copyApiRef.current,
-        headerFilterApiRef.current
+        headerFilterApiRef.current,
+        () => propsRef.current
       );
+      gridStateRef.current = gs;
       gridRef.current = gs.grid;
       gs.grid.resizeCanvas();
       setGridState(gs);
@@ -1142,7 +1326,19 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
     } else {
       // log.debug("RawGridPane: no view change, skipping grid update");
     }
-  }, [dataView, gridState, showColumnHistograms]);
+    // MUC: also re-render columns / header icons when only these change
+  }, [
+    dataView,
+    gridState,
+    showColumnHistograms,
+    props.filteredColumnIds,
+    props.displayColumns,
+    props.sortKey,
+    props.isPivoted,
+    props.showHiddenColumns,
+    histoMap,
+    props.pivotColumnDisplayName,
+  ]);
 
   const handleGridResize = () => {
     // TODO: debounce?
@@ -1193,10 +1389,13 @@ export const DataGrid: React.FunctionComponent<DataGridProps> = (
       tooBig.reason === "rows"
         ? `Hasil berisi ${fmtId(tooBig.rowCount)} baris, sedangkan Excel ` +
           `hanya menampung ${fmtId(EXCEL_MAX_DATA_ROWS)} baris data.`
-        : `Perkiraan ukuran ${fmtId(
-            Math.round((tooBig.estimatedChars ?? 0) / 1e6)
-          )} juta karakter, melebihi batas clipboard ` +
-          `${fmtId(CLIPBOARD_MAX_CHARS / (1024 * 1024))} juta karakter.`;
+        : // MUC: both numbers in the same unit (Mi = 1024 x 1024 characters)
+          `Perkiraan ukuran ${((tooBig.estimatedChars ?? 0) / MI).toLocaleString(
+            "id-ID",
+            { maximumFractionDigits: 1 }
+          )} Mi karakter, melebihi batas clipboard ` +
+          `${fmtId(CLIPBOARD_MAX_CHARS / MI)} Mi karakter ` +
+          `(1 Mi = 1.048.576).`;
   }
   const tooBigDialog = (
     <Dialog

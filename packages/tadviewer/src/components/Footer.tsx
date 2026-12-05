@@ -66,7 +66,8 @@ export const Footer: React.FunctionComponent<FooterProps> = (
   };
 
   const filterExp = appState.viewState.viewParams.filterExp;
-  const filterStr = filterExp.toSqlWhere(getDefaultDialect());
+  // MUC: show literals as DuckDB (the engine actually used) writes them
+  const filterStr = filterExp.toSqlWhere(reltab.DuckDBDialect);
 
   // Keep the open editor in sync with filters set elsewhere (column header
   // popups): re-create it when the filter changes from outside.

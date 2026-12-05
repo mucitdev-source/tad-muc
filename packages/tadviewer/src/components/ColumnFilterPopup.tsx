@@ -18,10 +18,12 @@ import {
 } from "@blueprintjs/core";
 import {
   canUseColumnFilters,
+  ColKind,
   dateRangeFilter,
   decodeColumnFilter,
   getColumnFilter,
   nullFilter,
+  parseNumber,
   RANGE_OP_LABELS,
   rangeFilter,
   RangeOp,
@@ -53,9 +55,7 @@ export interface ColumnFilterPopupProps {
   onClose: () => void;
 }
 
-type ColKind = "text" | "number" | "date" | "other";
-
-const colKindOf = (ct: reltab.ColumnType | undefined): ColKind => {
+export const colKindOf = (ct: reltab.ColumnType | undefined): ColKind => {
   if (!ct) return "other";
   if (ct.kind === "string") return "text";
   if (reltab.colIsNumeric(ct)) return "number";
@@ -68,20 +68,6 @@ const colKindOf = (ct: reltab.ColumnType | undefined): ColKind => {
 };
 
 type Mode = "main" | "empty" | "notEmpty";
-
-/** "1.234,5" / "1234.5" / "1 234" -> number (raw, as typed). */
-const parseNumber = (s: string): number | null => {
-  let t = s.trim().replace(/\s/g, "");
-  if (t === "") return null;
-  if (t.includes(",") && !t.includes(".")) {
-    t = t.replace(",", ".");
-  } else if (t.includes(",") && t.includes(".")) {
-    // Indonesian style 1.234,5
-    t = t.replace(/\./g, "").replace(",", ".");
-  }
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-};
 
 const POPUP_WIDTH = 300;
 
@@ -96,9 +82,18 @@ export const ColumnFilterPopup: React.FunctionComponent<
   const kind = colKindOf(colType);
   const usable = canUseColumnFilters(filterExp);
   const current = useMemo(
-    () => decodeColumnFilter(getColumnFilter(filterExp, columnId)),
-    [filterExp, columnId]
+    () => decodeColumnFilter(getColumnFilter(filterExp, columnId), kind),
+    [filterExp, columnId, kind]
   );
+  // MUC: a filter the popup cannot show ("other") is only replaced after
+  // the user actually picks something here
+  const [touched, setTouched] = useState(false);
+  const touch =
+    <T extends any[]>(fn: (...args: T) => void) =>
+    (...args: T) => {
+      setTouched(true);
+      fn(...args);
+    };
 
   const initialMode: Mode =
     current.kind === "null" && kind !== "text"
@@ -162,6 +157,13 @@ export const ColumnFilterPopup: React.FunctionComponent<
     subs = d.length ? d : null;
     if (dateFrom && dateTo && dateFrom > dateTo) okDisabled = true;
   }
+  const dateOrderError =
+    mode === "main" &&
+    kind === "date" &&
+    !!dateFrom &&
+    !!dateTo &&
+    dateFrom > dateTo;
+  if (current.kind === "other" && !touched) okDisabled = true;
 
   const handleOk = () => {
     if (okDisabled) return;
@@ -241,13 +243,13 @@ export const ColumnFilterPopup: React.FunctionComponent<
             sourceQuery={sourceQuery}
             columnId={columnId}
             selection={selection}
-            onChange={setSelection}
+            onChange={touch(setSelection)}
             autoFocus
           />
           <Checkbox
             className="tad-cfp-exclude"
             checked={exclude}
-            onChange={() => setExclude(!exclude)}
+            onChange={touch(() => setExclude(!exclude))}
             label="Kecualikan nilai terpilih"
           />
         </>
@@ -257,7 +259,9 @@ export const ColumnFilterPopup: React.FunctionComponent<
         <div className="tad-cfp-range">
           <HTMLSelect
             value={numOp}
-            onChange={(e) => setNumOp(e.target.value as RangeOp)}
+            onChange={touch((e: React.ChangeEvent<HTMLSelectElement>) =>
+              setNumOp(e.target.value as RangeOp)
+            )}
             options={(Object.keys(RANGE_OP_LABELS) as RangeOp[]).map((op) => ({
               value: op,
               label: RANGE_OP_LABELS[op],
@@ -269,7 +273,9 @@ export const ColumnFilterPopup: React.FunctionComponent<
             placeholder={numOp === "between" ? "dari" : "nilai"}
             value={num1}
             intent={num1.trim() !== "" && parseNumber(num1) == null ? "danger" : "none"}
-            onChange={(e) => setNum1(e.target.value)}
+            onChange={touch((e: React.ChangeEvent<HTMLInputElement>) =>
+              setNum1(e.target.value)
+            )}
             onKeyDown={(e) => e.key === "Enter" && handleOk()}
           />
           {numOp === "between" ? (
@@ -278,7 +284,9 @@ export const ColumnFilterPopup: React.FunctionComponent<
               placeholder="sampai"
               value={num2}
               intent={num2.trim() !== "" && parseNumber(num2) == null ? "danger" : "none"}
-              onChange={(e) => setNum2(e.target.value)}
+              onChange={touch((e: React.ChangeEvent<HTMLInputElement>) =>
+                setNum2(e.target.value)
+              )}
               onKeyDown={(e) => e.key === "Enter" && handleOk()}
             />
           ) : null}
@@ -292,15 +300,26 @@ export const ColumnFilterPopup: React.FunctionComponent<
             className={Classes.INPUT + " " + Classes.SMALL}
             type="date"
             value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
+            onChange={touch((e: React.ChangeEvent<HTMLInputElement>) =>
+              setDateFrom(e.target.value)
+            )}
+            onKeyDown={(e) => e.key === "Enter" && handleOk()}
           />
           <label className="tad-cfp-label">Sampai</label>
           <input
             className={Classes.INPUT + " " + Classes.SMALL}
             type="date"
             value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
+            onChange={touch((e: React.ChangeEvent<HTMLInputElement>) =>
+              setDateTo(e.target.value)
+            )}
+            onKeyDown={(e) => e.key === "Enter" && handleOk()}
           />
+          {dateOrderError ? (
+            <div className="tad-cfp-note tad-cfp-error">
+              Tanggal "Dari" lebih besar dari "Sampai".
+            </div>
+          ) : null}
         </div>
       );
     } else {
@@ -332,15 +351,17 @@ export const ColumnFilterPopup: React.FunctionComponent<
         </Callout>
       ) : current.kind === "other" ? (
         <Callout intent="primary" className="tad-cfp-callout">
-          Kolom ini punya filter dari panel Filter: {current.description}. OK
-          akan menggantinya.
+          Kolom ini punya filter dari panel Filter: {current.description}.
+          Pilih filter baru di bawah; OK akan menggantinya.
         </Callout>
       ) : null}
       <HTMLSelect
         className="tad-cfp-mode"
         fill
         value={mode}
-        onChange={(e) => setMode(e.target.value as Mode)}
+        onChange={touch((e: React.ChangeEvent<HTMLSelectElement>) =>
+          setMode(e.target.value as Mode)
+        )}
         options={modeOptions}
       />
       {body}

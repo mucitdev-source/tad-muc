@@ -51,7 +51,7 @@ export const createMenu = () => {
     },
     {
       label: "Open Directory...",
-      accelerator: "CmdOrCtrl+O",
+      accelerator: "Shift+CmdOrCtrl+O",
       click: (item: MenuItem, focusedWindowBase: BaseWindow | undefined) => {
         const focusedWindow = asBrowserWindow(focusedWindowBase);
         appWindow.openDialog("openDirectory", focusedWindow);

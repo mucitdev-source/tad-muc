@@ -65,7 +65,7 @@ Dokumen ini mencatat seluruh perubahan keamanan pada fork internal Tad sebelum a
 | # | Perubahan | Berkas |
 |---|---|---|
 | H17 | Jendela utama dan Quick Start: `nodeIntegration: false`, `contextIsolation: true`, **`sandbox: true`**. Renderer tidak lagi memiliki `require`/`process` | `app/appWindow.ts`, `app/quickStart.ts` |
-| H18 | Preload dengan API sempit `window.tadApi`; kanal `invoke`/`send`/`on` di-allowlist; listener tidak menerima objek event IPC | `app/preload.js`, `app/quickstartPreload.js` |
+| H18 | Preload dengan API sempit `window.tadApi`; kanal `invoke`/`send`/`on` di-allowlist; listener tidak menerima objek event IPC. Parameter pembukaan diambil lewat kanal `getOpenParams` (lihat 2.x), bukan dari `process.argv` di preload | `app/preload.js`, `app/quickstartPreload.js` |
 | H19 | Setiap handler IPC di proses utama memeriksa bahwa pengirim adalah halaman bawaan Tad | `app/ipcSecurity.ts`, `main.ts`, `appWindow.ts`, `quickStart.ts` |
 | H20 | Clipboard dan pembukaan URL eksternal dipindahkan ke proses utama dengan validasi | `app/ipcSecurity.ts`, `src/electronRenderMain.tsx`, `src/tadApi.ts` |
 | H21 | Halaman Quick Start: script inline dan atribut `onclick` dipindahkan ke berkas eksternal, CSP ditambahkan, tautan email upstream diganti portal IT Support | `html/userdocs/quickstart.html`, `html/userdocs/js/quickstart.js` |
@@ -96,6 +96,20 @@ Tipe data per kolom: di sidebar **Columns**, tipe kolom bisa diganti (Teks / Ang
 Perbaikan bug lama (bukan keamanan): histogram kolom angka tidak pernah tampil karena DuckDB versi baru mengembalikan `null_percentage` sebagai angka, bukan teks `"12.5%"`; `parsePercentage` sekarang menerima keduanya (`packages/reltab-duckdb/src/reltab-duckdb.ts`).
 
 Uji regresi: `node tools/muc-security/excel-like-test.js` (juga dijalankan di GitHub Actions).
+
+### 2.x Perbaikan bug (docs/PRD-bugfix-tad-muc.md, BUG-01..18)
+
+Satu-satunya perubahan pada permukaan IPC adalah kanal **`getOpenParams`** (invoke): menggantikan `contextBridge.exposeInMainWorld("openParams")` yang dulu mengurai `process.argv` di preload. Proses utama menyimpan parameter pembukaan per jendela (dikunci `webContents.id`, dihapus saat jendela ditutup) dan hanya menyerahkan parameter jendela itu sendiri kepada pengirim tepercaya (`assertTrustedSender(event, "getOpenParams")`); kanal ada di `INVOKE_CHANNELS` preload. Kanal `openDevTools`/`closeDevTools` yang tidak dipakai dihapus. Tidak ada dependensi npm baru, CSP tidak dilonggarkan, `MAX_CLIPBOARD_CHARS` tidak diubah, fuse tetap.
+
+| # | Perubahan | Berkas |
+|---|---|---|
+| H31 | Tautan di sel tidak lagi memakai `onclick` inline (diblokir CSP); klik pada `a.tad-cell-link` dibatalkan di DataGrid dan URL dibuka lewat jalur H2. `urlsAsHyperlinks` selalu `false` saat `.tad` dibaca (default dan per kolom) | `TextFormatOptions.ts`, `ViewParams.ts`, `components/DataGrid.tsx` |
+| H32 | Ekspor hanya untuk `sourceId` lokal (`localfs`/`duckdb`) yang divalidasi; CSV ditulis lewat stream dengan backpressure dan error ditangani; Parquet berhenti saat gagal | `packages/tad-app/app/fileExport.ts`, `appWindow.ts` |
+| H33 | `reltab-fs` menolak path di luar root (`..`) dan sumber jaringan (`s3://`, `https://`, `scheme://`) | `packages/reltab-fs/src/reltab-fs.ts` |
+| H34 | Nilai filter `ILIKE` di-escape (`%`, `_`, `\` + `ESCAPE '\'`); `IN []` → `(1 = 0)`, `NOT IN []` → `(1 = 1)`; sort/filter/extend di atas `CastExp` memakai subquery | `packages/reltab/src/FilterExp.ts`, `toSql.ts` |
+| H35 | Jendela yang ditutup dibersihkan dari semua peta per jendela; permintaan state punya batas waktu 10 detik; hasil query lama tidak menimpa tampilan baru (nomor urut di PivotRequester) | `appWindow.ts`, `packages/tadviewer/src/PivotRequester.ts` |
+
+Rincian per bug dan keputusan implementasi ada di laporan perbaikan; uji regresi baru ada di `validator-test.js` dan `excel-like-test.js` (bagian "Bugfix PRD").
 
 ## 3. Bukti Pengujian
 

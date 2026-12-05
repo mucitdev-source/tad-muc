@@ -305,6 +305,10 @@ export class PivotRequester {
 
   pendingOffset: number;
   pendingLimit: number;
+  // MUC: sequence numbers; a result that is not the latest request is dropped
+  // (a slow earlier query must not overwrite the view of a later one)
+  querySeq: number = 0;
+  dataSeq: number = 0;
   errorCallback?: (e: Error) => void;
   setLoadingCallback: (loading: boolean) => void;
 
@@ -360,8 +364,10 @@ export class PivotRequester {
     );
     this.pendingOffset = offset;
     this.pendingLimit = limit;
+    const seq = ++this.dataSeq;
+    const dbc = viewState.dbc;
     const dreq = requestDataView(
-      viewState.dbc,
+      dbc,
       viewParams,
       queryView,
       offset,
@@ -369,21 +375,50 @@ export class PivotRequester {
       this.onViewQuery
     );
     this.pendingDataRequest = dreq;
-    dreq.then((dataView) => {
-      this.pendingDataRequest = null;
-      oneref.update(
-        stateRef,
-        vsUpdate(
-          (vs: ViewState) =>
-            vs
-              .update("loadingTimer", (lt) => lt.stop())
-              .set("dataView", dataView) as ViewState
-        )
-      );
-      this.setLoadingCallback(false);
-      return dataView;
-    });
+    dreq
+      .then((dataView) => {
+        if (seq !== this.dataSeq) {
+          return; // superseded by a newer data request
+        }
+        this.pendingDataRequest = null;
+        oneref.update(
+          stateRef,
+          vsUpdate((vs: ViewState) =>
+            // the window may have opened another file in the meantime
+            vs.dbc !== dbc
+              ? vs
+              : (vs
+                  .update("loadingTimer", (lt) => lt.stop())
+                  .set("dataView", dataView) as ViewState)
+          )
+        );
+        this.setLoadingCallback(false);
+      })
+      .catch((err) => {
+        if (seq !== this.dataSeq) {
+          return;
+        }
+        this.pendingDataRequest = null;
+        this.reportError(stateRef, err);
+      });
     return dreq;
+  }
+
+  // MUC: stop the loading state and tell the user (no unhandled rejection)
+  reportError(stateRef: oneref.StateRef<AppState>, err: any) {
+    console.error(
+      "PivotRequester: caught error updating view: ",
+      err?.message,
+      err?.stack
+    );
+    this.setLoadingCallback(false);
+    oneref.update(
+      stateRef,
+      vsUpdate((vs: ViewState) => vs.update("loadingTimer", (lt) => lt.stop()))
+    );
+    if (this.errorCallback) {
+      this.errorCallback(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   onStateChange(stateRef: oneref.StateRef<AppState>) {
@@ -437,8 +472,16 @@ export class PivotRequester {
         this.onViewRowCountResolved
       );
       this.pendingQueryRequest = qreq;
+      const qseq = ++this.querySeq;
+      const qdbc = viewState.dbc;
       this.pendingDataRequest = qreq
         .then((queryView) => {
+          if (qseq !== this.querySeq) {
+            return; // a newer query was issued; drop this result
+          }
+          if (mutableGet(stateRef).viewState?.dbc !== qdbc) {
+            return; // another file was opened in the meantime
+          }
           this.currentQueryView = queryView;
           oneref.update(
             stateRef,
@@ -466,33 +509,24 @@ export class PivotRequester {
           return this.sendDataRequest(stateRef, queryView);
         })
         .catch((err) => {
-          console.error(
-            "PivotRequester: caught error updating view: ",
-            err.message,
-            err.stack
-          );
-          this.setLoadingCallback(false);
-          // TODO:
-          // remoteErrorDialog("Error constructing view", err.message); // Now let's try and restore to previous view params:
-          oneref.update(
-            stateRef,
-            vsUpdate((vs: ViewState) =>
-              vs.update("loadingTimer", (lt) => lt.stop())
-            )
-          );
-          if (this.errorCallback) {
-            this.errorCallback(err instanceof Error ? err : new Error(err));
+          if (qseq !== this.querySeq) {
+            return; // error of a superseded request
           }
+          this.reportError(stateRef, err);
         });
       const ltUpdater = util.pathUpdater<AppState, Timer>(stateRef, [
         "viewState",
         "loadingTimer",
       ]);
-      const nextAppState = appState.updateIn(
-        ["viewState", "loadingTimer"],
-        (lt) => (lt as Timer).run(200, ltUpdater as unknown as TimerUpdater)
-      ) as AppState;
-      oneref.update(stateRef, (_) => nextAppState);
+      // MUC: update the current state, not the snapshot taken above (a
+      // synchronous update in between would otherwise be overwritten)
+      oneref.update(stateRef, (s: AppState) =>
+        s.viewState == null
+          ? s
+          : (s.updateIn(["viewState", "loadingTimer"], (lt) =>
+              (lt as Timer).run(200, ltUpdater as unknown as TimerUpdater)
+            ) as AppState)
+      );
     } else {
       if (
         this.currentQueryView !== null &&

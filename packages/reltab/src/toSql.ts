@@ -222,6 +222,21 @@ const groupByQueryToSql = (
   };
 };
 
+/*
+ * MUC: true when every output column of a select is a source column passed
+ * through unchanged. Only then may a WHERE, ORDER BY or a new expression be
+ * added to the same select: those see the FROM columns, not the select list,
+ * so after e.g. TRY_CAST("c" AS BIGINT) AS "c" they would read the raw "c".
+ */
+export const isPassThroughSelect = (sel: SQLSelectAST): boolean =>
+  _.every(
+    sel.selectCols,
+    (sc) =>
+      sc.colExp.expType === "ColRef" &&
+      sc.colExp.tblAlias == null &&
+      (sc.as === undefined || sc.as === sc.colExp.colName)
+  );
+
 const filterQueryToSql = (
   dialect: SQLDialect,
   tableMap: LeafSchemaMap,
@@ -236,18 +251,11 @@ const filterQueryToSql = (
   // the source column passed through unchanged; otherwise (e.g. a column
   // re-typed with CAST and renamed back to its own name) the condition would
   // test the original column instead of the converted one.
-  const passThrough = _.every(
-    subSel.selectCols,
-    (sc) =>
-      sc.colExp.expType === "ColRef" &&
-      sc.colExp.tblAlias == null &&
-      (sc.as === undefined || sc.as === sc.colExp.colName)
-  );
   if (
     sqsql.selectStmts.length === 1 &&
     subSel.where === undefined &&
     subSel.groupBy.length === 0 &&
-    passThrough
+    isPassThroughSelect(subSel)
   ) {
     retSel = _.defaults(
       {
@@ -352,7 +360,11 @@ const sortQueryToSql = (
   const subSel = sqsql.selectStmts[0];
   let retSel: SQLSelectAST;
 
-  if (sqsql.selectStmts.length === 1 && subSel.orderBy.length === 0) {
+  if (
+    sqsql.selectStmts.length === 1 &&
+    subSel.orderBy.length === 0 &&
+    isPassThroughSelect(subSel)
+  ) {
     retSel = _.defaults(
       {
         orderBy,
@@ -415,7 +427,8 @@ const extendQueryToSql = (
 
   if (
     (dialect.allowNonConstExtend || isConstExtendExp(colExp)) &&
-    sqsql.selectStmts.length === 1
+    sqsql.selectStmts.length === 1 &&
+    (isConstExtendExp(colExp) || isPassThroughSelect(subSel))
   ) {
     // just append our column to existing selectCols list:
     const outSel = subSel.selectCols.slice();

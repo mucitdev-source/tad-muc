@@ -13,15 +13,49 @@ import { ChecklistSelection, ValueChecklist } from "./ValueChecklist";
 type Option = { value: string; label: string };
 const { col, constVal } = reltab;
 
-const validRow = (
+const isListOp = (op: reltab.RelOp | null): boolean =>
+  op === "IN" || op === "NOTIN";
+
+/*
+ * MUC: a row is only sent when its value fits the operator: an empty list
+ * would become "IN ()" (SQL syntax error), NaN is refused by the query
+ * validator, and a list for a text operator (or the reverse) crashed the UI.
+ */
+export const validRow = (
   columnId: string | null,
   op: reltab.RelOp | null,
-  value: reltab.Scalar | Array<Option>
+  value: reltab.Scalar | Array<Option>,
+  isNumericColumn = false
 ): boolean => {
-  if (columnId != null && op != null) {
-    return reltab.opIsUnary(op) || value != null;
+  if (columnId == null || op == null) {
+    return false;
   }
-  return false;
+  if (reltab.opIsUnary(op)) {
+    return true;
+  }
+  if (isListOp(op)) {
+    return Array.isArray(value) && value.length > 0;
+  }
+  if (isNumericColumn) {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+  return typeof value === "string";
+};
+
+/** value to start with after switching from prevOp to nextOp */
+export const valueAfterOpChange = (
+  prevOp: reltab.RelOp | null,
+  nextOp: reltab.RelOp | null,
+  value: any
+): any => {
+  if (nextOp == null || reltab.opIsUnary(nextOp)) {
+    return null;
+  }
+  if (isListOp(nextOp)) {
+    return isListOp(prevOp) && Array.isArray(value) ? value : [];
+  }
+  // scalar operator: keep a scalar value, drop a list
+  return Array.isArray(value) ? null : value;
 };
 
 const mkRelExp = (
@@ -92,6 +126,13 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
   const [columnId, setColumnId] = useState(relExp ? relExp.lhsCol() : null);
   const [op, setOp] = useState(relExp ? relExp.op : null);
   const [value, setValue] = useState(getExpVal(relExp));
+  // remounts the (uncontrolled) number input when the value is reset
+  const [inputGen, setInputGen] = useState(0);
+
+  const isNumericCol = (cid: string | null): boolean =>
+    cid != null &&
+    schema.columnMetadata[cid] != null &&
+    reltab.colIsNumeric(schema.columnType(cid));
 
   /* validate row and notify if valid */
   const handleUpdate = (
@@ -100,7 +141,7 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     nextValue: reltab.Scalar | Option[]
   ) => {
     if (onUpdate) {
-      if (validRow(nextColumnId, nextOp, nextValue)) {
+      if (validRow(nextColumnId, nextOp, nextValue, isNumericCol(nextColumnId))) {
         const relExp = mkRelExp(nextColumnId!, nextOp!, nextValue!);
         onUpdate(relExp);
       } else {
@@ -112,17 +153,25 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
   const handleColumnSelect = (event: any) => {
     const sval = event.target.value;
     const nextColumnId = sval === "" ? null : sval;
-    setColumnId(sval === "" ? null : sval);
+    setColumnId(nextColumnId);
     setOp(null);
     setValue(null);
-    handleUpdate(nextColumnId, op, value);
+    setInputGen((g) => g + 1);
+    // MUC: the new column starts without operator and value (the old ones
+    // were sent from the stale closure before)
+    handleUpdate(nextColumnId, null, null);
   };
 
   const handleOpSelect = (event: any) => {
     const sval = event.target.value;
     const nextOp = sval === "" ? null : sval;
+    const nextValue = valueAfterOpChange(op, nextOp, value);
+    if (nextValue !== value) {
+      setInputGen((g) => g + 1);
+    }
     setOp(nextOp);
-    handleUpdate(columnId, nextOp, value);
+    setValue(nextValue);
+    handleUpdate(columnId, nextOp, nextValue);
   };
 
   // TODO: nextValue can have a tighter type; look up API
@@ -136,13 +185,13 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     nextValue: number,
     nextValueAsString: string
   ) => {
-    console.log(
-      "*** handleNumericValueChange: nextValue: ",
-      nextValue,
-      nextValueAsString
-    );
-    setValue(nextValue);
-    handleUpdate(columnId, op, nextValue);
+    // MUC: empty box or text that is not a number -> no value (not NaN)
+    const v =
+      Number.isFinite(nextValue) && nextValueAsString.trim() !== ""
+        ? nextValue
+        : null;
+    setValue(v);
+    handleUpdate(columnId, op, v);
   };
 
   const handleValueChange = (nextValue: any) => {
@@ -202,12 +251,13 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
   let valDisabled = columnId == null || op == null || !reltab.opIsBinary(op);
 
   let valInput: JSX.Element | null = null;
-  if (columnId != null) {
-    const columnType = schema.columnType(columnId);
-    if (reltab.colIsNumeric(columnType)) {
-      const defaultValue = value == null ? "" : value;
+  if (columnId != null && schema.columnMetadata[columnId] != null) {
+    if (isNumericCol(columnId) && !isListOp(op)) {
+      const defaultValue =
+        typeof value === "number" && Number.isFinite(value) ? value : "";
       valInput = (
         <NumericInput
+          key={`num-${columnId}-${inputGen}`}
           onValueChange={handleNumericValueChange}
           placeholder="Value"
           disabled={valDisabled}
@@ -217,7 +267,7 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
     }
     if (valInput == null) {
       const compVal = value ? value : ""; // eslint-disable-line
-      if (op === "IN" || op === "NOTIN") {
+      if (isListOp(op)) {
         // Excel-style checklist (shared with the column header popup):
         // values with row counts, search, select all, paste a list.
         const selValues: string[] = Array.isArray(compVal)
@@ -247,6 +297,7 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
                   selection={selection}
                   showEmpty={false}
                   allMeansEverything={false}
+                  allowContainsMode={false}
                   autoFocus
                   onChange={(sel) =>
                     handleSelectChange(
@@ -276,7 +327,7 @@ export const FilterEditorRow: React.FunctionComponent<FilterEditorRowProps> = ({
             type="text"
             placeholder="Value"
             disabled={valDisabled}
-            value={compVal}
+            value={typeof compVal === "string" ? compVal : String(compVal)}
             onChange={(e) => handleValueChange(e.target.value)}
             dir="auto"
           />

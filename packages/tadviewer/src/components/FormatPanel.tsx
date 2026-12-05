@@ -28,7 +28,12 @@ export const FormatPanel: React.FC<FormatPanelProps> = ({
     schema.columns && schema.columns.length > 0 ? schema.columns[0] : undefined;
   const [formatKind, setFormatKind] = useState("default");
   const [colKind, setColKind] = useState("string" as ColumnKind);
-  const [selectedColumn, setSelectedColumn] = useState(firstCol);
+  const [selectedColumnState, setSelectedColumn] = useState(firstCol);
+  // MUC: the chosen column may be gone (another file, a column re-typed)
+  const selectedColumn =
+    selectedColumnState != null && schema.columns.includes(selectedColumnState)
+      ? selectedColumnState
+      : firstCol;
 
   const handleFormatKind = (event: any) => {
     setFormatKind(event.target.value);

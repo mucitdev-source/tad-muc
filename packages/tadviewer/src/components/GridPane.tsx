@@ -166,7 +166,8 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
           actions.openPath(path, stateRef);
         }
       } else {
-        if (dataView?.schema.columnIndex(columnId)) {
+        // MUC: index 0 (the first column) is a valid index too
+        if (dataView != null && dataView.schema.columnIndex(columnId) != null) {
           const ch = viewParams.getClickHandler(dataView.schema, columnId);
           ch({ openURL }, row, column, cellVal);
         }
@@ -222,6 +223,11 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
     []
   );
   const closeFilterPopup = React.useCallback(() => setFilterAnchor(null), []);
+  // MUC: another file opened or a column re-typed: the open popup would
+  // still use the old query / schema
+  React.useEffect(() => {
+    setFilterAnchor(null);
+  }, [viewState.baseQuery, viewState.baseSchema]);
   const applyColumnFilter = React.useCallback(
     (fe: reltab.FilterExp) => actions.setFilter(fe, stateRef),
     [stateRef]
@@ -266,6 +272,7 @@ const GridPaneInternal: React.FunctionComponent<GridPaneProps> = ({
     onOpenExport,
     filteredColumnIds,
     onHeaderFilterClick,
+    baseColumns: viewState.baseSchema?.columns,
   };
 
   return (

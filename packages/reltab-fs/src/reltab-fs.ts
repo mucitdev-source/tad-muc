@@ -50,17 +50,21 @@ async function getDuckDBDriver(): Promise<DuckDBDriver> {
   return _duckDBDriver;
 }
 
-// our own impl of path.extName that uses the first '.'
-// (rather than last '.') to allow for extensions
-// like '.csv.gz':
-function extNameEx(path: string): string {
-  const dotIndex = path.indexOf(".");
-  if (dotIndex === -1) {
-    return "";
-  }
-  const ext = path.slice(dotIndex);
-  return ext;
-}
+/*
+ * MUC: true if the file name ends with one of the data file extensions,
+ * case-insensitive. Upstream took everything after the FIRST '.', so
+ * "laporan.2025.csv" had extension ".2025.csv" and was hidden, and
+ * "DATA.CSV" did not match.
+ */
+export const isDataFileName = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return dataFileExtensions.some(
+    (ext) => lower.length > ext.length + 1 && lower.endsWith("." + ext)
+  );
+};
+
+const isParquetPath = (p: string): boolean =>
+  path.extname(p).toLowerCase() === ".parquet";
 
 const ipfsPathPrefixes = ["s3://", "https://"];
 export const isIPFSPath = (pathname: string): boolean => {
@@ -130,9 +134,21 @@ export class FSDriver implements DbDriver {
     return rootNode;
   }
   getTargetPath(dsPath: DataSourcePath): string {
-    return this.isIPFS
-      ? this.rootPath
-      : path.join(this.rootPath, ...dsPath.path);
+    if (this.isIPFS) {
+      return this.rootPath;
+    }
+    // MUC: the result must stay inside rootPath (no ".." traversal or
+    // absolute path components).
+    const root = path.resolve(this.rootPath);
+    const target = path.resolve(root, ...dsPath.path);
+    const rel = path.relative(root, target);
+    if (rel !== "" && (rel.startsWith("..") || path.isAbsolute(rel))) {
+      throw new Error(
+        "getTargetPath: path is outside the opened folder: " +
+          JSON.stringify(dsPath.path)
+      );
+    }
+    return target;
   }
   async getChildren(dsPath: DataSourcePath): Promise<DataSourceNode[]> {
     const targetPath = this.getTargetPath(dsPath);
@@ -144,13 +160,7 @@ export class FSDriver implements DbDriver {
       if (isDir) {
         return true;
       }
-      const extName = extNameEx(ent.name);
-      if (extName !== "") {
-        const ext = extName.slice(1);
-        const index = dataFileExtensions.findIndex((dext) => dext === ext);
-        return index !== -1;
-      }
-      return false;
+      return isDataFileName(ent.name);
     });
     const childNodes = dataEnts.map((ent) => {
       const isDir = ent.isDirectory();
@@ -176,8 +186,7 @@ export class FSDriver implements DbDriver {
         ", importing..."
       );
       let tableName: string;
-      const extName = path.extname(targetPath);
-      if (extName === ".parquet") {
+      if (isParquetPath(targetPath)) {
         tableName = await reltabDuckDB.nativeParquetImport(
           this.dbc.db,
           targetPath
@@ -207,9 +216,8 @@ export class FSDriver implements DbDriver {
             targetPath,
             fileStats.mtime
           );
-          const extName = path.extname(targetPath);
           const tableName = importInfo.tableName;
-          if (extName === ".parquet") {
+          if (isParquetPath(targetPath)) {
             await reltabDuckDB.nativeParquetImport(
               this.dbc.db,
               targetPath,
@@ -238,11 +246,14 @@ export class FSDriver implements DbDriver {
 async function connectFileSource(
   pathname: string
 ): Promise<DataSourceConnection> {
-  if (isIPFSPath(pathname)) {
-    const dbc = await getDuckDBDriver();
-    const driver = new FSDriver(dbc, pathname, false, true);
-    const dsConn = new DbDataSource(driver);
-    return dsConn;
+  // MUC: network sources (s3://, https://) are switched off in this build
+  // (no httpfs, zero outbound connections); refuse them with a clear message.
+  if (isIPFSPath(pathname) || /^[a-z][a-z0-9+.-]+:\/\//i.test(pathname)) {
+    throw new Error(
+      '"' +
+        pathname +
+        '": network sources (s3://, https://) are disabled in this build of Tad; open a local file instead.'
+    );
   }
   // local file:
   // check if pathname exists

@@ -4,6 +4,7 @@ import * as reltab from "reltab";
 import { DataSourcePath, DataSourceId } from "reltab";
 import { Timer } from "./Timer";
 import { Activity } from "./components/defs";
+import type { ViewParams } from "./ViewParams";
 /**
  * Immutable representation of application state
  *
@@ -37,6 +38,8 @@ export interface AppStateProps {
 
   viewConfirmDialogOpen: boolean;
   viewConfirmSourcePath: DataSourcePath | null;
+  // MUC: view params (e.g. from a .tad file) to apply after "Replace"
+  viewConfirmViewParams: ViewParams | null;
 
   appLoadingTimer: Timer;
   activity: Activity;
@@ -56,6 +59,7 @@ const defaultAppStateProps: AppStateProps = {
   exportPercent: 0,
   viewConfirmDialogOpen: false,
   viewConfirmSourcePath: null,
+  viewConfirmViewParams: null,
   appLoadingTimer: new Timer(),
   activity: "None",
   showRecordCount: true,
@@ -77,6 +81,7 @@ export class AppState extends Immutable.Record(defaultAppStateProps) {
   public readonly exportPercent!: number;
   public readonly viewConfirmDialogOpen!: boolean;
   public readonly viewConfirmSourcePath!: DataSourcePath | null;
+  public readonly viewConfirmViewParams!: ViewParams | null;
   public readonly appLoadingTimer!: Timer;
   public readonly activity!: Activity;
   public readonly showRecordCount!: boolean;

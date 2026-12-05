@@ -92,7 +92,7 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         <div className="filter-editor-row" key={"fe-row-" + idx}>
           <div className="filter-editor-row-predicate filter-editor-row-group">
             <span className="bp4-text-muted">Filter kolom: </span>
-            {re.toSqlWhere(reltab.getDefaultDialect())}
+            {re.toSqlWhere(reltab.DuckDBDialect)}
           </div>
           <Button
             className="bp4-minimal"

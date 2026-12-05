@@ -31,7 +31,8 @@ const simpleStringEncode = (str?: string | null): string | undefined | null => {
     return null;
   }
 
-  return str.replace("%", "%25").replace(PATHSEP, ENCPATHSEP);
+  // MUC: encode every occurrence, not only the first
+  return str.split("%").join("%25").split(PATHSEP).join(ENCPATHSEP);
 };
 
 export const encodePath = (path: Path): string => {

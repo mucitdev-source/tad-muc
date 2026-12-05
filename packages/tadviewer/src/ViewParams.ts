@@ -29,8 +29,13 @@ const deserializeFormatOptions = (
 ): FormatOptions | undefined | null => {
   let ret;
 
+  if (jsObj == null || typeof jsObj !== "object") {
+    return null;
+  }
   if (jsObj.type === "TextFormatOptions") {
-    ret = new TextFormatOptions(jsObj);
+    // MUC (H1): a .tad file never switches hyperlinks on; the user has to
+    // enable them again in the Format panel
+    ret = new TextFormatOptions({ ...jsObj, urlsAsHyperlinks: false });
   } else if (jsObj.type === "NumFormatOptions") {
     ret = new NumFormatOptions(jsObj);
   } else {
@@ -63,9 +68,14 @@ const defaultFormatDefaultProps: FormatDefaultsProps = {
 };
 
 class FormatDefaults extends Immutable.Record(defaultFormatDefaultProps) {
-  static deserialize(jsObj: any) {
+  static deserialize(rawJsObj: any) {
+    const jsObj = rawJsObj ?? {};
     const initMap = {
-      string: new TextFormatOptions(jsObj["string"]),
+      // MUC (H1): hyperlinks always start switched off for a loaded .tad
+      string: new TextFormatOptions({
+        ...(jsObj["string"] ?? {}),
+        urlsAsHyperlinks: false,
+      }),
       integer: new NumFormatOptions(jsObj["integer"]),
       real: new NumFormatOptions(jsObj["real"]),
       boolean: new NumFormatOptions(jsObj["boolean"]),

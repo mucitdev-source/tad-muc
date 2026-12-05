@@ -77,8 +77,23 @@ const handleExportProgressDialogClose = (stateRef: StateRef<AppState>) => {
 
 const handleViewConfirmDialogReplace = async (stateRef: StateRef<AppState>) => {
   const appState = mutableGet(stateRef);
+  const path = appState.viewConfirmSourcePath;
+  // MUC: keep the view params of a .tad file, show the loading state and
+  // report a failure instead of leaving an unhandled rejection
+  const viewParams = appState.viewConfirmViewParams ?? undefined;
   actions.setViewConfirmDialogOpen(false, null, stateRef);
-  actions.replaceCurrentView(appState.viewConfirmSourcePath!, stateRef);
+  if (!path) return;
+  try {
+    await actions.startAppLoadingTimer(stateRef);
+    await actions.replaceCurrentView(path, stateRef, viewParams);
+  } catch (err) {
+    console.error("replace view failed: ", err);
+    window.alert(
+      "Gagal membuka data: " + ((err as Error)?.message ?? String(err))
+    );
+  } finally {
+    actions.stopAppLoadingTimer(stateRef);
+  }
 };
 
 const handleViewConfirmDialogNewWindow = (
@@ -146,7 +161,11 @@ const ExportProgressDialog: React.FunctionComponent<ExportDialogProps> = ({
           {exportText}
         </Text>
         <br />
-        <ProgressBar stripes={isBusy} />
+        <ProgressBar
+          value={Math.max(0, Math.min(1, exportPercent))}
+          stripes={isBusy}
+          animate={isBusy}
+        />
       </div>
       <div className={Classes.DIALOG_FOOTER}>
         <div className={Classes.DIALOG_FOOTER_ACTIONS}>

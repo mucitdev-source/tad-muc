@@ -253,10 +253,11 @@ const getTargetPath = (options: any, filePath: string): string => {
 
   // TODO: should probably export and use isIPFSPath from
   // reltab-fs
+  // MUC: path.isAbsolute also knows C:\... and \\server\share\... paths
   if (
     srcDir &&
     filePath &&
-    !filePath.startsWith("/") &&
+    !path.isAbsolute(filePath) &&
     !isIPFSPath(filePath)
   ) {
     if (srcDir === ".") {
@@ -278,7 +279,18 @@ async function openSrcFiles(options: commandLineArgs.CommandLineOptions) {
   for (const srcfile of options.srcfile) {
     const targetPath = getTargetPath(options, srcfile);
     if (win == null) {
-      win = await appWindow.createFromFile(targetPath);
+      // MUC: a missing / unreadable file gets a clear message instead of an
+      // unhandled rejection and a silent empty start
+      try {
+        win = await appWindow.createFromFile(targetPath);
+      } catch (e) {
+        const err = e as any;
+        log.error("openSrcFiles: ", err);
+        await errorDialog(
+          "Error opening file",
+          `Could not open "${targetPath}":\n${err?.message ?? String(err)}`
+        );
+      }
     } else {
       appWindow.runPostInit(win, () => {
         const openParams = appWindow.fileOpenParams(targetPath);
@@ -288,6 +300,7 @@ async function openSrcFiles(options: commandLineArgs.CommandLineOptions) {
       });
     }
   }
+  return win;
 }
 
 let openFilePath: string | null = null;
@@ -310,7 +323,7 @@ const initApp =
       //
       // argv && (argv.length > 1) && !(argv[0].startsWith('--executed-from'))
 
-      if (process.defaultApp) {
+      if (process.defaultApp && argv.length > 0) {
         // npm / electron start -- passes '.' as first argument
         log.debug("*** defaultApp: injecting --executed-from");
         // Find the index of the last non-option argument:
@@ -350,6 +363,11 @@ const initApp =
         const argErr = e as any;
         console.error("Error parsing command line arguments: ", argErr.message);
         options = { help: true };
+      }
+      // MUC: relative paths from a second instance are relative to that
+      // instance's working directory, not to this process's
+      if (!options["executed-from"] && workingDirectory) {
+        options["executed-from"] = workingDirectory;
       }
       let quickExit = false;
 
@@ -427,8 +445,12 @@ const initApp =
             // dialog.showMessageBox({ message: startMsg })
             appInit(options);
 
+            let srcWin: BrowserWindow | null = null;
             if (!noSrcFile) {
-              openSrcFiles(options);
+              srcWin = await openSrcFiles(options).catch((err) => {
+                errorDialog("Error opening file", err?.message ?? String(err));
+                return null;
+              });
             }
 
             if (showQuickStart) {
@@ -438,9 +460,15 @@ const initApp =
             if (openFilePath) {
               const openMsg = `pid ${process.pid}: Got open-file for ${openFilePath}`;
               log.warn(openMsg);
-              appWindow.createFromFile(openFilePath); // dialog.showMessageBox({ message: openMsg })
+              appWindow
+                .createFromFile(openFilePath)
+                .catch((err) =>
+                  errorDialog("Error opening file", err?.message ?? String(err))
+                );
             } else {
-              if (noSrcFile && !awaitingOpenEvent) {
+              // MUC: also when no command-line file could be opened, so the
+              // app never keeps running without a window
+              if ((noSrcFile || srcWin == null) && !awaitingOpenEvent) {
                 app.focus();
                 const win = await appWindow.newWindow();
                 appWindow.openDialog("openFile", win);
@@ -455,7 +483,9 @@ const initApp =
             options
           );
           if (!noSrcFile) {
-            openSrcFiles(options);
+            await openSrcFiles(options).catch((err) =>
+              errorDialog("Error opening file", err?.message ?? String(err))
+            );
           } else {
             log.warn("initApp called with no targetPath");
             app.focus();

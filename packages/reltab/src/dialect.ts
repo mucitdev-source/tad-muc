@@ -33,7 +33,7 @@ export interface SQLDialect {
 
 // We'll special case this since it's part of the SQL standard,
 // and doesn't fit naturally with the assumption of fixed data type names
-const decimalRegex = /^DECIMAL\(\d{1,2},\d{1,2}\)$/;
+const decimalRegex = /^DECIMAL\(\d{1,2},\s?\d{1,2}\)$/;
 
 export const ensureDialectColumnType = (
   dialect: SQLDialect,

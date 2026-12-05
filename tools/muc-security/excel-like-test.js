@@ -455,6 +455,296 @@ const main = async () => {
   check("histogram built for numeric columns, bins add up to all rows", histoTotal === N,
     histoMap ? Object.keys(histoMap).join(",") + " total=" + histoTotal : "no histoMap");
 
+  console.log("Bugfix PRD - query engine (BUG-03/04/08/09/11/18):");
+  {
+    const AT = require(path.join(ROOT, "packages", "aggtree", "dist", "aggtree.js"));
+    const CT = loadTs("columnTypes.ts");
+    // BUG-04: extend / sort / pivot / histogram after TRY_CAST
+    await driver.runSqlQuery(`
+      CREATE TABLE t_cast AS SELECT * FROM (VALUES
+        ('12', 'a'), ('abc', 'b'), ('3', 'c'), ('100', 'd'), (NULL, 'e')
+      ) v(nilai, nama)`);
+    const rawC = R.tableQuery("t_cast");
+    const rawCS = await dsc.getSchema(rawC);
+    for (const tname of ["INTEGER", "DECIMAL"]) {
+      const qc = R.deserializeQueryReq(JSON.stringify({
+        query: CT.applyColumnTypes(rawC, rawCS.columns.slice(), rawCS, { nilai: tname }) })).query;
+      const sc = await dsc.getSchema(qc);
+      let err = "", sorted = null;
+      try { sorted = (await dsc.evalQuery(qc.sort([["nilai", true]]))).rowData.map((r) => r.nilai); }
+      catch (e) { err = String(e).slice(0, 160); }
+      check(`${tname}: ORDER BY sorts the converted numbers (3, 12, 100)`,
+        !!sorted && Number(sorted[0]) === 3 && Number(sorted[1]) === 12 && Number(sorted[2]) === 100,
+        err || JSON.stringify(sorted && sorted.map(String)));
+      let hErr = "", hm = null;
+      try {
+        const st = await dsc.getColumnStatsMap(qc);
+        hm = await R.getColumnHistogramMap(dsc, qc, sc, st);
+      } catch (e) { hErr = String(e).slice(0, 160); }
+      const ht = hm && hm.nilai ? hm.nilai.binData.reduce((s, b) => s + Number(b), 0) : -1;
+      check(`${tname}: histogram on a converted text column (no Conversion Error)`, ht === 3,
+        hErr || `total=${ht}`);
+      let pErr = "", prow = null;
+      try {
+        const bs = await AT.getBaseSchema(dsc, qc, true);
+        const tree = AT.vpivot(dsc, qc, bs, ["nilai"], "nama", true, [["nilai", true]], null, true);
+        const open = new AT.PathTree().open(["12"]);
+        prow = (await dsc.evalQuery(tree.getSortedTreeQuery(open))).rowData;
+      } catch (e) { pErr = String(e).slice(0, 200); }
+      check(`${tname}: pivot on the converted column, node '12' opened`,
+        !!prow && prow.some((r) => r._pivot === "a" && r._depth === 2),
+        pErr || JSON.stringify(prow && prow.map((r) => [r._pivot, r._depth])));
+    }
+    const qcV = R.deserializeQueryReq(JSON.stringify({
+      query: CT.applyColumnTypes(rawC, rawCS.columns.slice(), rawCS, { nilai: "INTEGER" })
+        .extend("dua_kali", R.cast(R.col("nilai"), R.DuckDBDialect.columnTypes["DOUBLE"]))
+        .sort([["dua_kali", false]]) })).query;
+    check("validator accepts extend + sort after CastExp", !!qcV);
+
+    // BUG-03: IN [] never reaches DuckDB as "IN ()"
+    const emptyIn = new R.FilterExp("AND", [new R.BinRelExp("IN", R.col("nama"), R.constVal([]))]);
+    const emptyNotIn = new R.FilterExp("AND", [new R.BinRelExp("NOTIN", R.col("nama"), R.constVal([]))]);
+    let nIn = -1, nNotIn = -1, inErr = "";
+    try {
+      nIn = await dsc.rowCount(rawC.filter(emptyIn));
+      nNotIn = await dsc.rowCount(rawC.filter(emptyNotIn));
+    } catch (e) { inErr = String(e).slice(0, 160); }
+    check("IN [] matches nothing, NOT IN [] matches everything", nIn === 0 && nNotIn === 5,
+      inErr || `${nIn} / ${nNotIn}`);
+
+    // BUG-08: LIKE wildcards in search text are literal
+    await driver.runSqlQuery(`
+      CREATE TABLE t_like AS SELECT * FROM (VALUES
+        ('100% asli'), ('1000 asli'), ('A_B'), ('AXB'), ('C:\\test')
+      ) v(s)`);
+    const likeQ = R.tableQuery("t_like");
+    const likeCount = async (op, v) => dsc.rowCount(likeQ.filter(
+      new R.FilterExp("AND", [new R.BinRelExp(op, R.col("s"), R.constVal(v))])));
+    check("CONTAINS '100%' = 1 row", (await likeCount("CONTAINS", "100%")) === 1);
+    check("CONTAINS 'A_B' = 1 row (not AXB)", (await likeCount("CONTAINS", "A_B")) === 1);
+    check("CONTAINS 'C:\\' = 1 row (backslash)", (await likeCount("CONTAINS", "C:\\")) === 1);
+    check("BEGINS '10' = 2 rows, ENDS '_B' = 1 row",
+      (await likeCount("BEGINS", "10")) === 2 && (await likeCount("ENDS", "_B")) === 1);
+    check("NOTCONTAINS '%' = 4 rows", (await likeCount("NOTCONTAINS", "%")) === 4);
+
+    // BUG-09: limit 0 is kept
+    const lim0 = await dsc.evalQuery(likeQ, 0, 0);
+    check("evalQuery(q, 0, 0) returns 0 rows", lim0.rowData.length === 0, String(lim0.rowData.length));
+
+    // BUG-18: histogram column names, DECIMAL(18,2), all-NULL column
+    await driver.runSqlQuery(`
+      CREATE TABLE t_hist AS SELECT
+        i AS "column", i * 2 AS bin, i * 3 AS "binCount",
+        CAST(i * 1.25 AS DECIMAL(18,2)) AS uang,
+        CAST(NULL AS DOUBLE) AS kosong
+      FROM range(50) t(i)`);
+    const hq = R.tableQuery("t_hist");
+    const hs = await dsc.getSchema(hq);
+    let hst = null, hmap = null, hmErr = "";
+    try {
+      hst = await dsc.getColumnStatsMap(hq);
+      hmap = await R.getColumnHistogramMap(dsc, hq, hs, hst);
+    } catch (e) { hmErr = String(e).slice(0, 200); }
+    const tot = (c) => (hmap && hmap[c] ? hmap[c].binData.reduce((s, b) => s + Number(b), 0) : -1);
+    check("histograms for columns named column / bin / binCount",
+      tot("column") === 50 && tot("bin") === 50 && tot("binCount") === 50,
+      hmErr || ["column", "bin", "binCount"].map(tot).join(","));
+    check("DECIMAL(18,2) column gets stats and a histogram",
+      !!hst && !!hst.uang && tot("uang") === 50, hmErr || JSON.stringify(hst && hst.uang));
+    check("all-NULL column: no histogram, no error", !!hmap && hmap.kosong === undefined);
+    check("DECIMAL(18, 2) with a space is recognised",
+      R.ensureDialectColumnType(R.DuckDBDialect, "DECIMAL(18, 2)") === R.DuckDBDialect.columnTypes["DECIMAL"]);
+
+    // BUG-18: order.csv -> safe table name
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tadtest-"));
+    const orderCsv = path.join(tmpDir, "order.csv");
+    fs.writeFileSync(orderCsv, "a,b\n1,x\n2,y\n");
+    let tn = "", tnErr = "", tnRows = -1;
+    try {
+      tn = await RD.nativeCSVImport(db, orderCsv);
+      tnRows = await dsc.rowCount(R.tableQuery(tn));
+    } catch (e) { tnErr = String(e).slice(0, 160); }
+    check("order.csv imports as a safe table name", tn !== "order" && R.isSafeTableName(tn) && tnRows === 2,
+      tnErr || `${tn} rows=${tnRows}`);
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) { /* Windows may still hold the file */ }
+
+    // BUG-18: pivot path encoding round trip
+    const p = ["A#B#C", "50%100%", "x"];
+    check("encodePath/decodePath round trip with several # and %",
+      JSON.stringify(AT.decodePath(AT.encodePath(p))) === JSON.stringify(p),
+      JSON.stringify(AT.decodePath(AT.encodePath(p))));
+
+    // BUG-11: data file names
+    const RFS = require(path.join(ROOT, "packages", "reltab-fs", "dist", "reltab-fs.js"));
+    check("laporan.2025.csv / LAPORAN.2025.CSV.GZ / DATA.PARQUET listed, notes.txt not",
+      RFS.isDataFileName("laporan.2025.csv") && RFS.isDataFileName("LAPORAN.2025.CSV.GZ") &&
+      RFS.isDataFileName("DATA.PARQUET") && !RFS.isDataFileName("notes.txt") && !RFS.isDataFileName(".csv"));
+    const fsDrv = new RFS.FSDriver(driver, os.tmpdir(), true, false);
+    let trav = false;
+    try { fsDrv.getTargetPath({ sourceId: fsDrv.sourceId, path: ["..", "..", "Windows"] }); } catch (e) { trav = true; }
+    let travAbs = false;
+    try { fsDrv.getTargetPath({ sourceId: fsDrv.sourceId, path: ["C:\\Windows"] }); } catch (e) { travAbs = true; }
+    check("FSDriver.getTargetPath refuses .. and absolute components", trav && travAbs);
+    check("FSDriver.getTargetPath allows a child file",
+      fsDrv.getTargetPath({ sourceId: fsDrv.sourceId, path: ["a.csv"] }) === path.join(path.resolve(os.tmpdir()), "a.csv"));
+  }
+
+  console.log("Bugfix PRD - filters (BUG-03/06/07/15):");
+  {
+    // BUG-06
+    const pn = CF.parseNumber;
+    const cases = [["1,234.5", 1234.5], ["1.234,5", 1234.5], ["1.000.000", 1000000], ["1,000,000", 1000000],
+      ["-12,5", -12.5], ["-42,5", -42.5], ["12.5", 12.5], ["1.234", 1.234], [" 1 234 ", 1234], ["abc", null],
+      ["1,2.3", null], ["1.2.3", null], ["", null], ["-", null]];
+    const bad = cases.filter(([s, want]) => pn(s) !== want);
+    check("parseNumber: English / Indonesian separators, invalid patterns refused", bad.length === 0,
+      bad.map(([s]) => `${s} -> ${pn(s)}`).join("; "));
+
+    // BUG-07
+    check("shiftDate refuses 2024-02-30 (no jump into March)", CF.shiftDate("2024-02-30", 1) === null);
+    check("shiftDate 2024-02-28 + 1 = 2024-02-29", CF.shiftDate("2024-02-28", 1) === "2024-02-29");
+    check("isValidDateStr", CF.isValidDateStr("2024-02-29") && !CF.isValidDateStr("2023-02-29") &&
+      !CF.isValidDateStr("2024-13-01"));
+    const eqText = [new R.BinRelExp("EQ", R.col("nama"), R.constVal("Biaya"))];
+    check("text column with sidebar = 'Biaya' -> 'other' (popup warns)",
+      CF.decodeColumnFilter(eqText, "text").kind === "other");
+    const eqDate = [new R.BinRelExp("EQ", R.col("tgl"), R.constVal("2024-01-15"))];
+    const leDate = [new R.BinRelExp("LE", R.col("tgl"), R.constVal("2024-01-31"))];
+    check("date column with = / <= from the sidebar -> 'other'",
+      CF.decodeColumnFilter(eqDate, "date").kind === "other" && CF.decodeColumnFilter(leDate, "date").kind === "other");
+    const dr = CF.decodeColumnFilter([new R.BinRelExp("LT", R.col("tgl"), R.constVal("2024-02-01")),
+      new R.BinRelExp("GE", R.col("tgl"), R.constVal("2024-01-01"))], "date");
+    check("date range in reverse order (LT, GE) decoded", dr.kind === "dateRange" && dr.from === "2024-01-01" &&
+      dr.to === "2024-01-31", JSON.stringify(dr));
+    const btw = CF.decodeColumnFilter([new R.BinRelExp("LE", R.col("n"), R.constVal(10)),
+      new R.BinRelExp("GE", R.col("n"), R.constVal(1))], "number");
+    check("between in reverse order (LE, GE) decoded", btw.kind === "range" && btw.op === "between" &&
+      btw.v1 === 1 && btw.v2 === 10, JSON.stringify(btw));
+    const orRev = CF.decodeColumnFilter([new R.FilterExp("OR", [new R.UnaryRelExp("ISNULL", R.col("nama")),
+      new R.BinRelExp("IN", R.col("nama"), R.constVal(["a"]))])], "text");
+    check("(IS NULL OR IN) in reverse order decoded", orRev.kind === "values" && orRev.mode === "only" &&
+      orRev.empty === true, JSON.stringify(orRev));
+    check("number column: GT 5 still a range", CF.decodeColumnFilter(
+      [new R.BinRelExp("GT", R.col("n"), R.constVal(5))], "number").kind === "range");
+    check("TIME ('other') column: only empty / not empty",
+      CF.decodeColumnFilter([new R.UnaryRelExp("ISNULL", R.col("j"))], "other").kind === "null" &&
+      CF.decodeColumnFilter([new R.BinRelExp("EQ", R.col("j"), R.constVal("10:00:00"))], "other").kind === "other");
+    check("invalid date 2024-02-30 is not decoded as a date range",
+      CF.decodeColumnFilter([new R.BinRelExp("GE", R.col("tgl"), R.constVal("2024-02-30"))], "date").kind === "other");
+    check("dateRangeFilter ignores an invalid 'to' date",
+      CF.dateRangeFilter("tgl", "2024-01-01", "2024-02-30").length === 1);
+
+    // BUG-15
+    const pasted = CF.parsePastedValues("\"Baris 1\r\nBaris 2\"\r\nNormal");
+    check("paste: quoted Excel cell with a line break stays one value",
+      JSON.stringify(pasted) === JSON.stringify(["Baris 1\nBaris 2", "Normal"]), JSON.stringify(pasted));
+    check("paste: \"\" inside quotes, ; on one line, plain lines",
+      JSON.stringify(CF.parsePastedValues('"a ""b"""\r\nc')) === JSON.stringify(['a "b"', "c"]) &&
+      JSON.stringify(CF.parsePastedValues("x;y; z")) === JSON.stringify(["x", "y", "z"]) &&
+      JSON.stringify(CF.parsePastedValues("p\nq\n\nq")) === JSON.stringify(["p", "q"]));
+    check("paste: an unmatched quote is kept as text", JSON.stringify(CF.parsePastedValues('"abc\ndef')) ===
+      JSON.stringify(['"abc', "def"]));
+    await driver.runSqlQuery(`CREATE TABLE t_cnt AS SELECT * FROM (VALUES ('a'), ('a'), ('b')) v("_tadValCount")`);
+    let cnt = null, cntErr = "";
+    try { cnt = await CF.fetchDistinctValues(dsc, R.tableQuery("t_cnt"), "_tadValCount", "", 0, 10); }
+    catch (e) { cntErr = String(e).slice(0, 160); }
+    check("value list of a column named _tadValCount", !!cnt && cnt.length === 2 && cnt[0].count === 2,
+      cntErr || JSON.stringify(cnt));
+    check("filter summary uses DuckDB literals", CF.describeSubExps(
+      [new R.BinRelExp("EQ", R.col("s"), R.constVal('a\\b"c'))]).includes("'a\\b\"c'"),
+      CF.describeSubExps([new R.BinRelExp("EQ", R.col("s"), R.constVal('a\\b"c'))]));
+
+    // BUG-04: temp column prefix never collides
+    const CT = loadTs("columnTypes.ts");
+    await driver.runSqlQuery(`CREATE TABLE t_tmpcol AS SELECT '1' AS "_tadtype_0", '2' AS b`);
+    const tq = R.tableQuery("t_tmpcol");
+    const ts0 = await dsc.getSchema(tq);
+    let tr = null, trErr = "";
+    try {
+      const q = R.deserializeQueryReq(JSON.stringify({ query: CT.applyColumnTypes(tq, ts0.columns.slice(), ts0,
+        { b: "INTEGER", _tadtype_0: "INTEGER" }) })).query;
+      tr = (await dsc.evalQuery(q)).rowData[0];
+    } catch (e) { trErr = String(e).slice(0, 160); }
+    check("type override on a table that has a column named _tadtype_0",
+      !!tr && Number(tr.b) === 2 && Number(tr._tadtype_0) === 1,
+      trErr || JSON.stringify(tr, (k, v) => (typeof v === "bigint" ? String(v) : v)));
+  }
+
+  // ---- BUG-10/12/13: grid links, .tad hyperlinks, Quick Copy cell text ----
+  console.log("");
+  console.log("Bugfix PRD - grid / format / copy (BUG-10/12/13):");
+  {
+    // loader that also resolves relative tadviewer imports and aggtree
+    const cache = {};
+    const AG = require(path.join(ROOT, "packages", "aggtree", "dist", "aggtree.js"));
+    const resolveFrom = (name) =>
+      require(require.resolve(name, { paths: [path.join(ROOT, "packages", "tadviewer")] }));
+    const loadDeep = (relPath) => {
+      if (cache[relPath]) return cache[relPath].exports;
+      const file = path.join(ROOT, "packages", "tadviewer", "src", relPath);
+      const out = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, esModuleInterop: true },
+      }).outputText;
+      const m = { exports: {} };
+      cache[relPath] = m;
+      const req = (name) => {
+        if (name === "reltab") return R;
+        if (name === "aggtree") return AG;
+        if (name.startsWith("./")) return loadDeep(name.slice(2) + ".ts");
+        return resolveFrom(name);
+      };
+      new Function("module", "exports", "require", out)(m, m.exports, req);
+      return m.exports;
+    };
+
+    let TFO = null, tfoErr = "";
+    try { TFO = loadDeep("TextFormatOptions.ts"); } catch (e) { tfoErr = String(e).slice(0, 200); }
+    if (!TFO) {
+      check("load TextFormatOptions.ts", false, tfoErr);
+    } else {
+      const fmt = new TFO.TextFormatOptions({ urlsAsHyperlinks: true }).getFormatter();
+      const html = fmt("https://example.com/a?b=1&c=2");
+      check("hyperlink cell has no inline onclick (CSP)", !/onclick/i.test(html) && /class="tad-cell-link"/.test(html), html);
+      check("hyperlink href is HTML-encoded", html.includes("&#x26;") || html.includes("&amp;"), html);
+      const bad = fmt("https://x.com/<img src=x onerror=alert(1)>");
+      check("markup in a URL-like cell is never a link", !/<a /.test(bad) && !/<img/.test(bad), bad);
+      const src = fs.readFileSync(path.join(ROOT, "packages", "tadviewer", "src", "TextFormatOptions.ts"), "utf8");
+      check("no window.tadLinkNOP left in TextFormatOptions.ts", !src.includes("tadLinkNOP"));
+    }
+
+    let VP = null, vpErr = "";
+    try { VP = loadDeep("ViewParams.ts"); } catch (e) { vpErr = String(e).slice(0, 200); }
+    if (!VP) {
+      check("load ViewParams.ts", false, vpErr);
+    } else {
+      const saved = {
+        displayColumns: ["u"], vpivots: [], sortKey: [], aggMap: {},
+        openPaths: { _rep: {} },
+        defaultFormats: { string: { type: "TextFormatOptions", urlsAsHyperlinks: true } },
+        columnFormats: { u: { type: "TextFormatOptions", urlsAsHyperlinks: true } },
+      };
+      let vp = null, err = "";
+      try { vp = VP.ViewParams.deserialize(saved); } catch (e) { err = String(e).slice(0, 200); }
+      check(".tad file: default string format loads with urlsAsHyperlinks false",
+        !!vp && vp.defaultFormats.get("string").urlsAsHyperlinks === false, err);
+      check(".tad file: column format loads with urlsAsHyperlinks false",
+        !!vp && vp.columnFormats.get("u").urlsAsHyperlinks === false, err);
+      let vp2 = null, err2 = "";
+      try { vp2 = VP.ViewParams.deserialize({ ...saved, defaultFormats: null, columnFormats: { u: null } }); }
+      catch (e) { err2 = String(e).slice(0, 200); }
+      check(".tad file: null formats do not crash", !!vp2 && vp2.columnFormats.get("u") === undefined, err2);
+    }
+
+    const tsCol = { kind: "timestamp", stringRender: (v) => String(v) };
+    check("Quick Copy keeps milliseconds", TC.rawCellText("2024-01-31T08:15:00.250Z", tsCol) === "2024-01-31 08:15:00.250",
+      TC.rawCellText("2024-01-31T08:15:00.250Z", tsCol));
+    check("Quick Copy drops a zero fraction", TC.rawCellText("2024-01-31T08:15:00.000Z", tsCol) === "2024-01-31 08:15:00");
+    check("Quick Copy midnight timestamp -> date", TC.rawCellText("2024-01-31T00:00:00.000Z", tsCol) === "2024-01-31");
+    check("Quick Copy list value is JSON, not [object Object]",
+      TC.rawCellText([1, 2n, "a"], null) === '[1,"2","a"]', TC.rawCellText([1, 2n, "a"], null));
+    check("Quick Copy blob value", TC.rawCellText(new Uint8Array([1, 2]), null) === "[1,2]");
+  }
+
   await conn.close();
   await db.close();
   console.log(failures === 0 ? "\nRESULT: PASS" : `\nRESULT: FAIL (${failures})`);

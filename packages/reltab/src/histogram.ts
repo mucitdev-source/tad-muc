@@ -23,6 +23,9 @@ export function binsForColumn(colStats: NumericSummaryStats): number {
     ? Math.ceil(colStats.pctNull * colStats.count)
     : 0;
   const valuesCount = colStats.count - nullsCount;
+  if (!(valuesCount > 0)) {
+    return 0;
+  }
   const numBins = thresholdSturges(valuesCount) + 1;
   return numBins;
 }
@@ -31,6 +34,10 @@ export function binsForColumn(colStats: NumericSummaryStats): number {
 // grab dialect.coreColumnTypes.real
 const doubleType = DuckDBDialect.columnTypes["DOUBLE"];
 const intType = DuckDBDialect.columnTypes["INTEGER"];
+
+const HIST_COL = "_tad_hist_col";
+const HIST_BIN = "_tad_hist_bin";
+const HIST_CNT = "_tad_hist_cnt";
 
 // Query and metadata needed to form histogram query for a single column
 // We return this way so that we can combine multiple histogram queries
@@ -59,16 +66,22 @@ export function columnHistogramQuery(
     return null;
   }
   const binCount = binsForColumn(colStats);
+  // MUC: all values NULL (or a stale count) -> no histogram
+  if (!Number.isFinite(binCount) || binCount <= 0) {
+    return null;
+  }
 
   const [niceMinVal, niceMaxVal] = nice(minVal, maxVal, binCount);
 
   const binWidth = (niceMaxVal - niceMinVal) / binCount;
 
   // add a column with bin number:
+  // MUC: internal column names, so a table with its own "column", "bin" or
+  // "binCount" column does not collide with them.
   const binQuery = baseQuery
-    .extend("column", constVal(colId))
+    .extend(HIST_COL, constVal(colId))
     .extend(
-      "bin",
+      HIST_BIN,
       cast(
         floor(
           divide(
@@ -84,9 +97,9 @@ export function columnHistogramQuery(
     );
 
   const histoQuery = binQuery
-    .extend("binCount", constVal(1))
-    .project(["column", "bin", "binCount"])
-    .groupBy(["column", "bin"], [["count", "binCount"]]);
+    .extend(HIST_CNT, constVal(1))
+    .project([HIST_COL, HIST_BIN, HIST_CNT])
+    .groupBy([HIST_COL, HIST_BIN], [["count", HIST_CNT]]);
 
   const ret = {
     colId,
@@ -128,10 +141,15 @@ export function getNumericColumnHistogramData(
   const { rowData } = queryRes;
   // we could do better by partitioning by column id, but unlikely to be a lot of data for now
   for (const row of rowData) {
-    if (row.column === colId) {
-      const bin = row.bin as number;
-      const binCount = row.binCount;
-      binData[bin] = Number(binCount);
+    if (row[HIST_COL] === colId) {
+      // MUC: NULL values have no bin; floating point can put the maximum
+      // just past the last bin.
+      const rawBin = row[HIST_BIN];
+      if (rawBin == null || !Number.isFinite(Number(rawBin))) {
+        continue;
+      }
+      const bin = Math.min(Math.max(Number(rawBin), 0), numBins - 1);
+      binData[bin] += Number(row[HIST_CNT]);
     }
   }
   const brushMinVal = niceMinVal;

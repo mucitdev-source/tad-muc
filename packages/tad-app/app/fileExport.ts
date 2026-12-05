@@ -1,8 +1,9 @@
 import * as reltab from "reltab";
 import * as csv from "fast-csv";
 import * as fs from "fs";
+import { once } from "events";
 import { BrowserWindow, dialog } from "electron";
-import { DbDataSource } from "reltab";
+import { DataSourceId, DbDataSource } from "reltab";
 import { ExportFormat, ParquetExportOptions } from "tadviewer";
 import path from "path";
 
@@ -19,20 +20,59 @@ export const openExportBeginDialog = async (
   });
 };
 
+/*
+ * MUC: export through the connection of the data source the window is
+ * showing. Upstream always used getExportConnection() (the in-memory database
+ * used for CSV/Parquet import), which is null when a .duckdb file was opened
+ * first, and the wrong database when one was opened after a CSV.
+ */
+const exportConnection = async (
+  sourceId: DataSourceId
+): Promise<DbDataSource> => {
+  const conn = (await reltab.getConnection(sourceId)) as DbDataSource;
+  if (conn == null || conn.db == null) {
+    throw new Error("No data source available for export");
+  }
+  return conn;
+};
+
+const sendSafe = (win: BrowserWindow, channel: string, payload?: any) => {
+  if (!win.isDestroyed()) {
+    win.webContents.send(channel, payload);
+  }
+};
+
+const exportFailed = (win: BrowserWindow, title: string, err: unknown) => {
+  sendSafe(win, "close-export-progress-dialog");
+  const msg = err instanceof Error ? err.message : String(err);
+  dialog.showErrorBox(title, msg);
+};
+
 export const exportFile = async (
   win: BrowserWindow,
   exportFormat: ExportFormat,
   exportPath: string,
   filterRowCount: number,
   query: reltab.QueryExp,
-  parquetExportOptions: ParquetExportOptions
+  parquetExportOptions: ParquetExportOptions,
+  sourceId: DataSourceId
 ) => {
   if (exportFormat === "csv") {
-    return exportCSV(win, exportPath, filterRowCount, query);
+    return exportCSV(win, exportPath, filterRowCount, query, sourceId);
   } else if (exportFormat === "parquet") {
-    return exportParquet(win, exportPath, query, parquetExportOptions);
+    return exportParquet(
+      win,
+      exportPath,
+      query,
+      parquetExportOptions,
+      sourceId
+    );
   } else {
-    console.error("Unsupported export format: ", exportFormat);
+    exportFailed(
+      win,
+      "Export",
+      new Error("Unsupported export format: " + exportFormat)
+    );
   }
 };
 
@@ -40,18 +80,19 @@ const exportParquet = async (
   win: BrowserWindow,
   saveFilename: string,
   query: reltab.QueryExp,
-  parquetExportOptions: ParquetExportOptions
+  parquetExportOptions: ParquetExportOptions,
+  sourceId: DataSourceId
 ) => {
   let exportPercent = 0;
   const exportPathBaseName = path.basename(saveFilename);
-  win.webContents.send("open-export-progress-dialog", {
+  sendSafe(win, "open-export-progress-dialog", {
     openState: true,
     exportPathBaseName,
     exportPercent,
   });
 
   try {
-    const appRtc = reltab.getExportConnection() as DbDataSource;
+    const appRtc = await exportConnection(sourceId);
 
     const baseQuery = await appRtc.getSqlForQuery(query);
 
@@ -64,14 +105,12 @@ const exportParquet = async (
     const quotedPath = "'" + saveFilename.replace(/'/g, "''") + "'";
     const copyQuery = `COPY (${baseQuery}) TO ${quotedPath} (FORMAT 'parquet', COMPRESSION '${compression}')`;
 
-    const rows = await appRtc.db.runSqlQuery(copyQuery);
+    await appRtc.db.runSqlQuery(copyQuery);
   } catch (rawErr) {
-    const err = rawErr as Error;
-    win.webContents.send("close-export-progress-dialog");
-
-    dialog.showErrorBox("Error saving file: ", err.toString());
+    exportFailed(win, "Error saving file", rawErr);
+    return;
   }
-  win.webContents.send("export-progress", {
+  sendSafe(win, "export-progress", {
     percentComplete: 1,
   });
 };
@@ -83,51 +122,75 @@ const exportCSV = async (
   win: BrowserWindow,
   saveFilename: string,
   filterRowCount: number,
-  query: reltab.QueryExp
+  query: reltab.QueryExp,
+  sourceId: DataSourceId
 ) => {
   let exportPercent = 0;
   const exportPathBaseName = path.basename(saveFilename);
 
-  win.webContents.send("open-export-progress-dialog", {
+  sendSafe(win, "open-export-progress-dialog", {
     openState: true,
     exportPathBaseName,
     exportPercent,
   });
-  const csvStream = csv.format({
-    headers: true,
-  });
-  const writableStream = fs.createWriteStream(saveFilename);
-  csvStream.pipe(writableStream);
-  const appRtc = reltab.getExportConnection() as DbDataSource;
-  if (appRtc == null) {
-    console.error("exportCSV: no DataSource available for export");
+
+  let csvStream: ReturnType<typeof csv.format> | null = null;
+  let writableStream: fs.WriteStream | null = null;
+  try {
+    const appRtc = await exportConnection(sourceId);
+    const schema = await appRtc.getSchema(query);
+
+    // MUC: explicit header row, written even when there are 0 rows
+    csvStream = csv.format({
+      headers: schema.columns.map((cid) => schema.displayName(cid)),
+      alwaysWriteHeaders: true,
+    });
+    writableStream = fs.createWriteStream(saveFilename);
+    const ws = writableStream;
+    const cs = csvStream;
+    // MUC: stream errors (e.g. the file is open in Excel) are reported
+    // instead of crashing the main process; "finish" means on disk.
+    const finished = new Promise<void>((resolve, reject) => {
+      ws.on("finish", () => resolve());
+      ws.on("error", reject);
+      cs.on("error", reject);
+    });
+    finished.catch(() => {}); // awaited below
+    cs.pipe(ws);
+    // fail early if the file cannot be opened
+    await Promise.race([once(ws, "open"), finished]);
+
+    const mapRow = (row: reltab.Row) => schema.columns.map((cid) => row[cid]);
+
+    let offset = 0;
+    while (offset < filterRowCount) {
+      const limit = Math.min(BATCHSIZE, filterRowCount - offset);
+      const res = await appRtc.evalQuery(query, offset, limit);
+      if (res.rowData.length === 0) {
+        // fewer rows than expected (data changed): stop, don't loop forever
+        break;
+      }
+      for (const row of res.rowData) {
+        cs.write(mapRow(row));
+      }
+      offset += res.rowData.length;
+      sendSafe(win, "export-progress", {
+        percentComplete: Math.min(offset / filterRowCount, 0.99),
+      });
+      if (cs.writableNeedDrain) {
+        await Promise.race([once(cs, "drain"), finished]);
+      }
+    }
+
+    cs.end();
+    await finished;
+  } catch (rawErr) {
+    csvStream?.destroy();
+    writableStream?.destroy();
+    exportFailed(win, "Error exporting CSV", rawErr);
     return;
   }
-
-  const schema = await appRtc.getSchema(query); // Map entries in a row object to array of [displayName, value] pairs
-
-  const mapRow = (row: reltab.Row) => {
-    return schema.columns.map((cid) => [schema.displayName(cid), row[cid]]);
-  };
-
-  let offset = 0;
-  let percentComplete = 0;
-
-  while (offset < filterRowCount) {
-    let limit = Math.min(BATCHSIZE, filterRowCount - offset);
-    let res = await appRtc.evalQuery(query, offset, limit);
-    res.rowData.map((row) => {
-      csvStream.write(mapRow(row));
-    });
-    offset += res.rowData.length;
-    percentComplete = offset / filterRowCount;
-    win.webContents.send("export-progress", {
-      percentComplete,
-    });
-  }
-
-  csvStream.end();
-  win.webContents.send("export-progress", {
+  sendSafe(win, "export-progress", {
     percentComplete: 1,
   });
 };

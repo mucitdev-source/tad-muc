@@ -14,6 +14,7 @@ import {
   DbDataSource,
   DbDriver,
   DuckDBDialect,
+  ensureDialectColumnType,
   NumericSummaryStats,
   registerProvider,
   Row,
@@ -145,7 +146,8 @@ export function columnStatsFromSummarize(
     const columnType: string = (
       row[columnTypeKey] as string
     ).toLocaleUpperCase();
-    const ct = DuckDBDialect.columnTypes[columnType];
+    // MUC: also DECIMAL(p,s) and other parameterised types
+    const ct = ensureDialectColumnType(DuckDBDialect, columnType);
     if (
       ct &&
       colIsNumeric(ct) &&
@@ -186,7 +188,7 @@ export class DuckDBDriver implements DbDriver {
   db: Database;
   connPool: ConnectionPool;
 
-  constructor(dbfile: string, db: Database, dbConn: Connection) {
+  constructor(dbfile: string, db: Database) {
     this.dbfile = dbfile;
     this.displayName = dbfile;
     this.sourceId = { providerName: "duckdb", resourceId: dbfile };
@@ -304,8 +306,8 @@ const duckdbDataSourceProvider: DataSourceProvider = {
     await loadExtensions(db);
     // turn on fast parallel CSV loading:
     // await db.exec("SET experimental_parallel_csv=true;");
-    const dbConn = await db.connect();
-    const driver = new DuckDBDriver(dbfile, db, dbConn);
+    // MUC: no extra connection here; the driver uses its connection pool
+    const driver = new DuckDBDriver(dbfile, db);
     const dsConn = new DbDataSource(driver);
     return dsConn;
   },

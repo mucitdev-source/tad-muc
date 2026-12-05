@@ -10,7 +10,7 @@ const ipcMain = electron.ipcMain;
 import fs from "fs";
 import log from "electron-log";
 import * as fileExport from "./fileExport";
-import { checkTrustedSender } from "./ipcSecurity";
+import { assertTrustedSender, checkTrustedSender } from "./ipcSecurity";
 import * as reltab from "reltab";
 import {
   DataSourceId,
@@ -30,16 +30,32 @@ let baseX = 0;
 let baseY = 0;
 const POS_OFFSET = 25; // pixel offset of new windows
 
-type InitMap = { [windowId: number]: boolean };
+/*
+ * MUC: all per-window maps are keyed by webContents.id (what IPC handlers see
+ * as event.sender.id), never BrowserWindow.id: the two differ as soon as any
+ * other web contents (DevTools, a second window) has been created.
+ */
+type InitMap = { [webContentsId: number]: boolean };
 const renderInitMap: InitMap = {};
 
 type InitFnQueue = (() => void)[];
-type PostInitMap = { [windowId: number]: InitFnQueue };
+type PostInitMap = { [webContentsId: number]: InitFnQueue };
 const postInitMap: PostInitMap = {};
 
-function isInitialized(windowId: number): boolean {
-  const ret = renderInitMap[windowId];
-  return ret;
+// open parameters for each window, fetched by its page via "getOpenParams"
+// (upstream passed them on the command line, limited to 32 KB on Windows)
+const pendingOpenParams = new Map<number, OpenParams>();
+
+ipcMain.handle("getOpenParams", (event) => {
+  assertTrustedSender(event, "getOpenParams");
+  // kept until the window closes, so a reload opens the same data again
+  return pendingOpenParams.get(event.sender.id) ?? null;
+});
+
+const wcIdOf = (win: BrowserWindow): number => win.webContents.id;
+
+function isInitialized(webContentsId: number): boolean {
+  return renderInitMap[webContentsId] === true;
 }
 
 function markInitialized(windowId: number): void {
@@ -54,13 +70,14 @@ function markInitialized(windowId: number): void {
 }
 
 export function runPostInit(win: BrowserWindow, fn: () => void) {
-  if (isInitialized(win.id)) {
+  const wcId = wcIdOf(win);
+  if (isInitialized(wcId)) {
     fn();
   } else {
-    let queue = postInitMap[win.id];
+    let queue = postInitMap[wcId];
     if (!queue) {
       queue = [fn];
-      postInitMap[win.id] = queue;
+      postInitMap[wcId] = queue;
     } else {
       queue.push(fn);
     }
@@ -79,7 +96,7 @@ ipcMain.on("render-init-complete", (event: IpcMainEvent) => {
 const encodeFileOpenParams = (targetPath: string): OpenParams => {
   let openParams: OpenParams;
 
-  if (targetPath && path.extname(targetPath) === ".tad") {
+  if (targetPath && path.extname(targetPath).toLowerCase() === ".tad") {
     const fileContents = fs.readFileSync(targetPath, "utf8");
     const openTad: OpenTad = {
       openType: "tad",
@@ -115,7 +132,6 @@ const create = async (openParams: OpenParams): Promise<BrowserWindow> => {
       // no spell-check dictionary downloads from Google's CDN
       spellcheck: false,
       preload: path.join(__dirname, "preload.js"),
-      additionalArguments: [`--tadOpenParams=${JSON.stringify(openParams)}`],
     },
   };
 
@@ -133,6 +149,10 @@ const create = async (openParams: OpenParams): Promise<BrowserWindow> => {
     baseY = bounds.y;
   } // win.targetPath = targetPath
 
+  // captured now: win.webContents is gone once the window is closed
+  const wcId = wcIdOf(win);
+  pendingOpenParams.set(wcId, openParams);
+
   const targetUrl = url.format({
     pathname: path.join(__dirname, "index.html"),
     protocol: "file:",
@@ -140,19 +160,20 @@ const create = async (openParams: OpenParams): Promise<BrowserWindow> => {
   });
   win.loadURL(targetUrl);
 
-  // Open the DevTools.
-  win.webContents.openDevTools({
-    mode: "bottom",
-  });
-  win.webContents.closeDevTools();
+  // MUC: upstream opened and closed DevTools here, which created an extra
+  // web contents (breaking win.id == webContents.id) and slowed startup.
 
   // Emitted when the window is closed.
   win.on("closed", function () {
     const idx = mainWindows.indexOf(win);
-
-    if (idx) {
-      delete mainWindows[idx];
+    if (idx !== -1) {
+      mainWindows.splice(idx, 1);
     }
+    delete renderInitMap[wcId];
+    delete postInitMap[wcId];
+    approvedExportPaths.delete(wcId);
+    pendingOpenParams.delete(wcId);
+    cancelStateRequests(wcId);
   });
   mainWindows.push(win);
   openCount += 1;
@@ -176,10 +197,9 @@ export const createFromDSPath = async (
  * `null` if not a database file.
  */
 function isDbFile(fspath: string): DataSourceProviderName | null {
-  const ext = path.extname(fspath);
+  // MUC: case-insensitive (DATA.DUCKDB); .sqlite is not bundled in this build
+  const ext = path.extname(fspath).toLowerCase();
   switch (ext) {
-    case ".sqlite":
-      return "sqlite";
     case ".duckdb":
       return "duckdb";
   }
@@ -229,7 +249,8 @@ export const openDialog = async (
     filters: [
       {
         name: "data files",
-        extensions: dataFileExtensions.concat(["tad", "sqlite", "duckdb"]),
+        // "gz": Windows dialogs do not match two-part extensions (csv.gz)
+        extensions: dataFileExtensions.concat(["gz", "tad", "duckdb"]),
       },
       /*
       {
@@ -256,7 +277,7 @@ export const openDialog = async (
   if (openPaths && openPaths.length > 0) {
     const filePath = openPaths[0];
     const openParams = fileOpenParams(filePath);
-    if (win && isInitialized(win.id)) {
+    if (win && !win.isDestroyed() && isInitialized(wcIdOf(win))) {
       win.webContents.send("open-file", {
         openParams,
       });
@@ -269,9 +290,9 @@ export const openDialog = async (
 export const newWindow = async (
   win?: BrowserWindow
 ): Promise<BrowserWindow> => {
-  if (win && isInitialized(win.id)) {
+  if (win && !win.isDestroyed() && isInitialized(wcIdOf(win))) {
     const appState: any = await getAppState(win);
-    const dsPath = appState.dsPath;
+    const dsPath = appState?.dsPath;
     if (dsPath) {
       return createFromDSPath(dsPath);
     }
@@ -279,46 +300,84 @@ export const newWindow = async (
   return create({ openType: "empty" });
 };
 
+/*
+ * Requests to a window's page (serialize app state / filter query).
+ * MUC: a request resolves with null when the page answers null (empty
+ * window), does not answer within STATE_REQUEST_TIMEOUT_MS, or its window
+ * closes -- so callers never hang and entries never leak.
+ */
+const STATE_REQUEST_TIMEOUT_MS = 10000;
+type PendingStateRequest = {
+  wcId: number;
+  resolve: (contents: any) => void;
+  timer: NodeJS.Timeout;
+};
 let stateRequestId = 100;
-let pendingStateRequests: { [key: number]: any } = {}; // handle a response from renderer process by looking up Promise resolver:
+const pendingStateRequests = new Map<number, PendingStateRequest>();
+
+const finishStateRequest = (requestId: number, contents: any) => {
+  const entry = pendingStateRequests.get(requestId);
+  if (!entry) {
+    return;
+  }
+  pendingStateRequests.delete(requestId);
+  clearTimeout(entry.timer);
+  entry.resolve(contents);
+};
+
+const cancelStateRequests = (wcId: number) => {
+  for (const [requestId, entry] of Array.from(pendingStateRequests)) {
+    if (entry.wcId === wcId) {
+      finishStateRequest(requestId, null);
+    }
+  }
+};
 
 const handleResponse = (event: IpcMainEvent, response: any) => {
   if (!checkTrustedSender(event, "serialize-response")) return;
-  const resolve = pendingStateRequests[response?.requestId];
-  if (typeof resolve !== "function") {
+  const entry = pendingStateRequests.get(response?.requestId);
+  if (!entry || entry.wcId !== event.sender.id) {
     log.warn("handleResponse: ignoring response for unknown request");
     return;
   }
-  resolve(response.contents); // and clear out entry:
-
-  delete pendingStateRequests[response.requestId];
+  finishStateRequest(response.requestId, response.contents ?? null);
 }; // deal with responses from render process for app state request:
 
 ipcMain.on("response-serialize-app-state", handleResponse);
-ipcMain.on("response-serialize-filter-query", handleResponse); // async function to retrieve app state from renderer process:
+ipcMain.on("response-serialize-filter-query", handleResponse);
 
-export const getAppState = async (win: BrowserWindow) => {
-  return new Promise((resolve, reject) => {
+const requestFromPage = (win: BrowserWindow, channel: string): Promise<any> =>
+  new Promise((resolve) => {
+    if (win.isDestroyed()) {
+      resolve(null);
+      return;
+    }
     const requestId = stateRequestId++;
-    pendingStateRequests[requestId] = resolve;
-    const windowId = win.id;
-    const requestContents = {
-      windowId,
-      requestId,
-    };
-    win.webContents.send("request-serialize-app-state", requestContents);
+    const wcId = wcIdOf(win);
+    const timer = setTimeout(() => {
+      log.warn(`${channel}: no answer from window, giving up`);
+      finishStateRequest(requestId, null);
+    }, STATE_REQUEST_TIMEOUT_MS);
+    pendingStateRequests.set(requestId, { wcId, resolve, timer });
+    win.webContents.send(channel, { windowId: win.id, requestId });
   });
-}; // async function to retrieve filter query from renderer process:
 
-export const getFilterQuery = async (win: BrowserWindow): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const requestId = stateRequestId++;
-    pendingStateRequests[requestId] = resolve;
-    const requestContents = {
-      windowId: win.id,
-      requestId,
-    };
-    win.webContents.send("request-serialize-filter-query", requestContents);
+// app state of a window, or null for an empty window
+export const getAppState = async (win: BrowserWindow): Promise<any> =>
+  requestFromPage(win, "request-serialize-app-state");
+
+// serialized filter query of a window, or null for an empty window
+export const getFilterQuery = async (
+  win: BrowserWindow
+): Promise<string | null> =>
+  requestFromPage(win, "request-serialize-filter-query");
+
+const showNoDataMessage = (win: BrowserWindow, what: string) => {
+  dialog.showMessageBoxSync(win, {
+    type: "info",
+    title: what,
+    message: `${what}: there is no data open in this window.`,
+    buttons: ["OK"],
   });
 };
 const TAD_FILE_FORMAT_VERSION = 2;
@@ -337,6 +396,10 @@ export const saveAsDialog = async () => {
     return;
   }
   const fileContents = await getAppState(win);
+  if (fileContents == null) {
+    showNoDataMessage(win, "Save Tad Workspace");
+    return;
+  }
   const saveFilename = dialog.showSaveDialogSync(win, {
     title: "Save Tad Workspace",
     filters: [
@@ -356,6 +419,7 @@ export const saveAsDialog = async () => {
   fs.writeFile(saveFilename, saveStr, (err) => {
     if (err) {
       dialog.showErrorBox("Error saving file: ", err.toString());
+      return;
     }
 
     log.info("succesfully saved workspace to ", saveFilename);
@@ -456,26 +520,104 @@ ipcMain.on("export-file", async (event: IpcMainEvent, exportFileReq: any) => {
     win.webContents.send("close-export-progress-dialog");
     return;
   }
-  const queryStr: string = await getFilterQuery(win);
-  const req = reltab.deserializeQueryReq(queryStr);
-  const { query, filterRowCount } = req;
-  await fileExport.exportFile(
-    win,
-    exportFormat,
-    exportPath,
-    filterRowCount,
-    query,
-    parquetExportOptions
-  );
+  try {
+    const exportReq = await getExportRequest(win);
+    if (exportReq == null) {
+      win.webContents.send("close-export-progress-dialog");
+      showNoDataMessage(win, "Export");
+      return;
+    }
+    const { query, filterRowCount, sourceId } = exportReq;
+    await fileExport.exportFile(
+      win,
+      exportFormat,
+      exportPath,
+      filterRowCount,
+      query,
+      parquetExportOptions,
+      sourceId
+    );
+  } catch (err) {
+    log.error("export-file: ", err);
+    if (!win.isDestroyed()) {
+      win.webContents.send("close-export-progress-dialog");
+    }
+    dialog.showErrorBox(
+      "Export",
+      "Export failed: " + (err instanceof Error ? err.message : String(err))
+    );
+  }
 });
+
+/*
+ * MUC: the filter query and the data source it runs on, from the window's
+ * page. Only local data sources (CSV/Parquet folder or a .duckdb file) can
+ * be exported. Returns null for an empty window.
+ */
+type ExportRequest = {
+  query: reltab.QueryExp;
+  filterRowCount: number;
+  sourceId: DataSourceId;
+};
+const EXPORT_PROVIDERS = new Set(["localfs", "duckdb"]);
+const getExportRequest = async (
+  win: BrowserWindow
+): Promise<ExportRequest | null> => {
+  const queryStr = await getFilterQuery(win);
+  if (queryStr == null) {
+    return null;
+  }
+  if (typeof queryStr !== "string") {
+    throw new Error("invalid export request");
+  }
+  const req = reltab.deserializeQueryReq(queryStr);
+  const { query, filterRowCount, sourceId } = req ?? {};
+  if (
+    sourceId == null ||
+    typeof sourceId !== "object" ||
+    !EXPORT_PROVIDERS.has(sourceId.providerName) ||
+    typeof sourceId.resourceId !== "string"
+  ) {
+    throw new Error("this data source cannot be exported");
+  }
+  if (
+    typeof filterRowCount !== "number" ||
+    !Number.isFinite(filterRowCount) ||
+    filterRowCount < 0
+  ) {
+    throw new Error("invalid row count in export request");
+  }
+  return {
+    query,
+    filterRowCount,
+    sourceId: {
+      providerName: sourceId.providerName,
+      resourceId: sourceId.resourceId,
+    },
+  };
+};
 
 /*
  * Begin the export dialog to export a filtered or unfiltered dataset as
  * either a CSV or Parquet file.
  */
 export const beginExport = async (win: BrowserWindow) => {
-  const queryStr: string = await getFilterQuery(win);
-  const req = reltab.deserializeQueryReq(queryStr);
-  const { query, filterRowCount } = req;
-  await fileExport.openExportBeginDialog(win, filterRowCount, query);
+  try {
+    const exportReq = await getExportRequest(win);
+    if (exportReq == null) {
+      showNoDataMessage(win, "Export");
+      return;
+    }
+    await fileExport.openExportBeginDialog(
+      win,
+      exportReq.filterRowCount,
+      exportReq.query
+    );
+  } catch (err) {
+    log.error("beginExport: ", err);
+    dialog.showErrorBox(
+      "Export",
+      "Export failed: " + (err instanceof Error ? err.message : String(err))
+    );
+  }
 };

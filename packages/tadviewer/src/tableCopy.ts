@@ -72,8 +72,13 @@ export const rawCellText = (
     if (kind === "date" || kind === "timestamp" || kind === "datetime") {
       const m = ISO_TS_RE.exec(val);
       if (m) {
-        const [, d, t] = m;
-        return kind === "date" || t === "00:00:00" ? d : `${d} ${t}`;
+        const [, d, t, frac] = m;
+        // MUC: keep a non-zero fraction of a second ("08:15:00.250")
+        const fracDigits = frac ? frac.slice(1).replace(/0+$/, "") : "";
+        const fracPart = fracDigits ? "." + fracDigits.padEnd(3, "0") : "";
+        if (kind === "date") return d;
+        if (t === "00:00:00" && !fracPart) return d;
+        return `${d} ${t}${fracPart}`;
       }
     }
     return val;
@@ -83,6 +88,27 @@ export const rawCellText = (
   }
   if (typeof val === "boolean") {
     return val ? "TRUE" : "FALSE";
+  }
+  if (typeof val === "object") {
+    // MUC: lists / structs / blobs: never "[object Object]"
+    if (columnType && typeof columnType.stringRender === "function") {
+      try {
+        const s = columnType.stringRender(val);
+        if (typeof s === "string" && s !== "[object Object]") return s;
+      } catch {
+        // fall through to JSON
+      }
+    }
+    try {
+      const src = val instanceof Uint8Array ? Array.from(val) : val;
+      return (
+        JSON.stringify(src, (_k, v) =>
+          typeof v === "bigint" ? v.toString() : v
+        ) ?? ""
+      );
+    } catch {
+      return String(val);
+    }
   }
   return String(val);
 };

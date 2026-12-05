@@ -18,10 +18,6 @@ window.tadOpenExternal = (url: string) => {
 };
 */
 
-(window as any).tadLinkNOP = (url: string) => {
-  return false;
-};
-
 export interface TextFormatOptionsProps {
   type: string;
   urlsAsHyperlinks: boolean;
@@ -91,9 +87,11 @@ export class TextFormatOptions
     const ff = (val?: any): string | undefined | null => {
       if (this.urlsAsHyperlinks && val && isSafeURL(val)) {
         // MUC hardening: HTML-encode the URL before inserting it into markup.
-        // Just return false from onclick handler to prevent default link handling
+        // No inline onclick (blocked by the CSP): DataGrid cancels the
+        // default action of clicks on a.tad-cell-link and the click handler
+        // below opens the URL.
         const escVal = he.encode(val);
-        const ret = `<a href="${escVal}" onclick='return false;'>${escVal}</a>`;
+        const ret = `<a href="${escVal}" class="tad-cell-link">${escVal}</a>`;
         return ret;
       }
       // Try to deal with non-string values for cell values like lists or maps

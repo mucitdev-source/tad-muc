@@ -49,6 +49,15 @@ const legit = {
       R.constVal(["'); DROP TABLE t_laporan; --", "Biaya Sales"]))),
   "filter (IN OR ISNULL) nested group": tLap.filter(R.and().subExp(R.or()
       .chainBinRelExp("IN", R.col("nama"), R.constVal(["Biaya", "Sales"])).isNull(R.col("nama")))),
+  // bugfix PRD (BUG-03/08): empty IN list, sort / extend / filter on top of a
+  // column type override (CastExp)
+  "filter IN [] (empty checklist)": tLap.filter(R.and().chainBinRelExp("IN", R.col("nama"), R.constVal([]))),
+  "filter NOTIN [] (empty checklist)": tLap.filter(R.and().chainBinRelExp("NOTIN", R.col("nama"), R.constVal([]))),
+  "sort after CastExp override": tLap.mapColumns({}).extend("npwp_n", R.cast(R.col("npwp"), ct.integer))
+      .project(["npwp_n", "nama"]).sort([["npwp_n", true]]),
+  "extend + filter after CastExp override": tLap.extend("j2", R.cast(R.col("nama"), ct.integer))
+      .project(["j2", "jumlah"]).extend("k", R.minus(R.col("j2"), R.constVal(1)))
+      .filter(R.and().gt(R.col("j2"), R.constVal(0))),
 };
 
 const out = { legit: [], attacks: [] };
@@ -67,6 +76,21 @@ for (const [name, q] of Object.entries(legit)) {
   const x = out.legit.find((l) => l.name === "filter IN with SQL-looking values");
   const quoted = x && x.ok && x.sql.includes(`IN ('''); DROP TABLE t_laporan; --', 'Biaya Sales')`);
   out.legit.push({ name: "  ...value rendered as a quoted constant", ok: !!quoted, err: x && x.sql });
+}
+{
+  const sqlOf = (n) => (out.legit.find((l) => l.name === n) || {}).sql || "";
+  out.legit.push({ name: "  ...IN [] is (1 = 0), NOTIN [] is (1 = 1)",
+    ok: sqlOf("filter IN [] (empty checklist)").includes("(1 = 0)") &&
+        sqlOf("filter NOTIN [] (empty checklist)").includes("(1 = 1)"),
+    err: sqlOf("filter IN [] (empty checklist)") });
+  // ORDER BY / WHERE must name the cast column from a subquery, not inline
+  // the alias into the same SELECT that defines it
+  const s = sqlOf("sort after CastExp override");
+  out.legit.push({ name: "  ...ORDER BY on a cast column uses a subquery",
+    ok: (s.match(/SELECT/g) || []).length >= 2 && /ORDER BY/.test(s), err: s });
+  const f = sqlOf("extend + filter after CastExp override");
+  out.legit.push({ name: "  ...WHERE / extend on a cast column use a subquery",
+    ok: (f.match(/SELECT/g) || []).length >= 3 && /WHERE/.test(f), err: f });
 }
 
 // ---------- attack payloads (as they could appear in a crafted .tad file) ----------

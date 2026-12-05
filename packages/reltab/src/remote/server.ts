@@ -41,17 +41,13 @@ const dbConnEvalQuery = async (
 ): Promise<TableRep> => {
   const query = deserializeQueryReq(req.queryStr) as any;
   const hrstart = process.hrtime();
-  const offset = req.offset ? req.offset : undefined;
-  const limit = req.limit ? req.limit : undefined;
+  // MUC: ?? so that limit 0 / offset 0 are kept
+  const offset = req.offset ?? undefined;
+  const limit = req.limit ?? undefined;
   const options = req.options ? req.options : undefined;
   const qres = await conn.evalQuery(query, offset, limit, options);
   const elapsed = process.hrtime(hrstart);
   log.info("runQuery: evaluated query in  ", prettyHRTime(elapsed));
-  const qresStr = JSON.stringify(
-    qres,
-    (_, v) => (typeof v === "bigint" ? v.toString() : v),
-    2
-  );
   return qres;
 };
 
@@ -224,11 +220,17 @@ export async function getConnection(
         `getConnection: no registered DataSourceProvider for provider name '${providerName}'`
       );
     }
+    // MUC: a failed open must not stay cached, or every retry fails too
     connPromise = saveOnResolve(
       provider.connect(resourceId),
       opts.hidden,
       opts.forExport
-    );
+    ).catch((err) => {
+      if (instanceCache[key] === connPromise) {
+        delete instanceCache[key];
+      }
+      throw err;
+    });
     instanceCache[key] = connPromise;
   }
   return connPromise;
@@ -297,10 +299,9 @@ const simpleJSONHandler =
   async (encodedReq: string): Promise<string> => {
     const req = JSON.parse(encodedReq);
     const resp = await hf(req);
-    return JSON.stringify(
-      resp,
-      (_, v) => (typeof v === "bigint" ? v.toString() : v),
-      2
+    // MUC: compact JSON (no indentation) for large results
+    return JSON.stringify(resp, (_, v) =>
+      typeof v === "bigint" ? v.toString() : v
     );
   };
 

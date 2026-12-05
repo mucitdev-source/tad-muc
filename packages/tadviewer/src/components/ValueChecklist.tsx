@@ -129,7 +129,15 @@ export interface ValueChecklistProps {
   /** "(Pilih semua)" means every value, not only the listed ones */
   allMeansEverything?: boolean;
   autoFocus?: boolean;
+  /** "(Pilih semua hasil pencarian)" with more matches than are loaded may
+   * select "every value containing the search text" (containsText). The
+   * sidebar in... operator can only hold a value list, so it sets this to
+   * false: the matches are then loaded (up to SEARCH_SELECT_MAX). */
+  allowContainsMode?: boolean;
 }
+
+/** most values "(Pilih semua hasil pencarian)" adds as a value list */
+export const SEARCH_SELECT_MAX = 5000;
 
 export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
   dbc,
@@ -140,6 +148,7 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
   showEmpty = true,
   allMeansEverything = true,
   autoFocus = false,
+  allowContainsMode = true,
 }) => {
   const [search, setSearch] = useState("");
   const [effSearch, setEffSearch] = useState("");
@@ -216,11 +225,32 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
     }
   };
 
+  /*
+   * MUC: in "contains" mode the checked values are "every value containing
+   * containsText". Changing one value must keep the others: that is only
+   * possible when all of them are loaded (same search, no more pages);
+   * otherwise single values are locked until the mode is switched off.
+   */
+  const containsActive = selection.containsText != null;
+  const canMaterialize =
+    containsActive && selection.containsText === effSearch && !hasMore;
+  const lockedByContains = containsActive && !canMaterialize;
+  const baseForEdit = (): ChecklistSelection =>
+    canMaterialize
+      ? {
+          base: "none",
+          toggled: new Set(items.map((it) => it.value)),
+          empty: false,
+        }
+      : selection;
+
   const toggleValue = (v: string) => {
-    const toggled = new Set(selection.toggled);
+    if (lockedByContains) return;
+    const cur = baseForEdit();
+    const toggled = new Set(cur.toggled);
     if (toggled.has(v)) toggled.delete(v);
     else toggled.add(v);
-    onChange({ ...selection, toggled, containsText: undefined });
+    onChange({ ...cur, toggled, containsText: undefined });
   };
 
   // ---- "(Pilih semua)" ----
@@ -267,7 +297,12 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
         items.length > 0 &&
         selection.toggled.size === items.length &&
         items.every((it) => selection.toggled.has(it.value))));
-  const handleSelectSearch = () => {
+  const [searchSelectNote, setSearchSelectNote] = useState<string | null>(
+    null
+  );
+  useEffect(() => setSearchSelectNote(null), [effSearch, columnId]);
+  const handleSelectSearch = async () => {
+    setSearchSelectNote(null);
     if (searchAllChecked) {
       onChange(noneSelected());
     } else if (!hasMore) {
@@ -276,9 +311,40 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
         toggled: new Set(items.map((it) => it.value)),
         empty: false,
       });
-    } else {
+    } else if (allowContainsMode) {
       // more matches than are loaded: filter on the search text itself
       onChange({ ...noneSelected(), containsText: effSearch });
+    } else {
+      // value list only: load the matches (bounded), never select nothing
+      const search = effSearch;
+      setLoading(true);
+      try {
+        const all = await fetchDistinctValues(
+          dbc,
+          sourceQuery,
+          columnId,
+          search,
+          0,
+          SEARCH_SELECT_MAX + 1
+        );
+        if (all.length > SEARCH_SELECT_MAX) {
+          setSearchSelectNote(
+            `Lebih dari ${fmtId(
+              SEARCH_SELECT_MAX
+            )} nilai cocok. Persempit pencarian, atau pakai filter "contains".`
+          );
+        } else if (all.length > 0) {
+          onChange({
+            base: "none",
+            toggled: new Set(all.map((it) => it.value)),
+            empty: false,
+          });
+        }
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setLoading(false);
+      }
     }
   };
 
@@ -340,13 +406,16 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
           <Checkbox
             className="tad-vcl-item tad-vcl-special"
             checked={emptyChecked}
-            onChange={() =>
+            disabled={lockedByContains}
+            onChange={() => {
+              if (lockedByContains) return;
+              const cur = baseForEdit();
               onChange({
-                ...selection,
-                empty: !selection.empty,
+                ...cur,
+                empty: !cur.empty,
                 containsText: undefined,
-              })
-            }
+              });
+            }}
           >
             (Kosong)
             <span className="tad-vcl-count">({fmtId(emptyCount ?? 0)})</span>
@@ -363,6 +432,7 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
                     .includes(selection.containsText.toLowerCase())
                 : isChecked(selection, it.value)
             }
+            disabled={lockedByContains}
             onChange={() => toggleValue(it.value)}
           >
             <span className="tad-vcl-value" title={it.value}>
@@ -379,6 +449,16 @@ export const ValueChecklist: React.FunctionComponent<ValueChecklistProps> = ({
             Menampilkan {fmtId(MAX_LISTED_VALUES)} nilai pertama. Gunakan
             pencarian untuk nilai lainnya.
           </div>
+        ) : null}
+        {lockedByContains ? (
+          <div className="tad-vcl-note">
+            Semua nilai yang mengandung "{selection.containsText}" dipilih.
+            Hapus centang "(Pilih semua hasil pencarian)" untuk memilih nilai
+            satu per satu.
+          </div>
+        ) : null}
+        {searchSelectNote ? (
+          <div className="tad-vcl-note tad-vcl-error">{searchSelectNote}</div>
         ) : null}
         {error ? <div className="tad-vcl-note tad-vcl-error">{error}</div> : null}
       </div>

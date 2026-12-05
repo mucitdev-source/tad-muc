@@ -28,6 +28,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   stateRef,
 }) => {
   const columnTypes = viewParams.columnTypes ?? {};
+  const [typeError, setTypeError] = React.useState<string | null>(null);
 
   // MUC: pick another data type for a column (see columnTypes.ts)
   const renderTypeCell = (cid: string, colTypeName: string) => {
@@ -49,11 +50,26 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           title={title}
           aria-label={`Tipe data kolom ${schema.displayName(cid)}`}
           onChange={(e) =>
-            actions.setColumnType(cid, e.target.value || null, stateRef)
+            actions
+              .setColumnType(cid, e.target.value || null, stateRef)
+              .catch((err) => {
+                console.error("setColumnType failed: ", err);
+                setTypeError(
+                  `Tipe kolom ${schema.displayName(cid)} gagal diubah: ${
+                    err?.message ?? String(err)
+                  }`
+                );
+              })
           }
         >
           <option value="">{origName}</option>
-          {COLUMN_TYPE_CHOICES.filter((c) => c.name !== origName).map((c) => (
+          {/* MUC: no choice that is the same type as the file's (INTEGER on
+              a BIGINT column, DECIMAL on DOUBLE, DATETIME on TIMESTAMP...) */}
+          {COLUMN_TYPE_CHOICES.filter(
+            (c) =>
+              c.name === override ||
+              (c.name !== origName && c.castTo !== origName)
+          ).map((c) => (
             <option key={c.name} value={c.name} title={c.description}>
               {c.name}
             </option>
@@ -148,6 +164,15 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   const columnRows = columnIds.map((cid) => renderColumnRow(cid));
   return (
     <div className="column-selector">
+      {typeError ? (
+        <div
+          className="bp4-callout bp4-intent-danger tad-coltype-error"
+          onClick={() => setTypeError(null)}
+          title="Klik untuk menutup"
+        >
+          {typeError}
+        </div>
+      ) : null}
       <div className="column-selector-header">
         <table className="table table-condensed bp4-interactive column-selector-table">
           <thead>
