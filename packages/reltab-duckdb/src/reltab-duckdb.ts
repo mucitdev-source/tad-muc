@@ -291,6 +291,19 @@ const loadExtensions = async (db: Database): Promise<void> => {
   }
 };
 
+/**
+ * MUC: a private in-memory DuckDB for conversion work (Excel import staging
+ * and merge). Same hardening as the data source databases: no extension
+ * auto-install / auto-load, and no S3 (initS3 is a no-op).
+ */
+export const createScratchDatabase = async (): Promise<Database> => {
+  const db = await Database.create(":memory:");
+  await db.exec(
+    `SET autoinstall_known_extensions = false; SET autoload_known_extensions = false;`
+  );
+  return db;
+};
+
 const duckdbDataSourceProvider: DataSourceProvider = {
   providerName: "duckdb",
   connect: async (resourceId: any): Promise<DataSourceConnection> => {

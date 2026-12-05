@@ -13,7 +13,7 @@
     "build:dir": "mkdirp dist",
     "build:tadviewer-assets": "recursive-copy -w node_modules/tadviewer/dist/public dist/public",
     "build:html": "recursive-copy -w html dist",
-    "build:preload": "recursive-copy -w app/preload.js dist/preload.js && recursive-copy -w app/quickstartPreload.js dist/quickstartPreload.js",
+    "build:preload": "recursive-copy -w app/preload.js dist/preload.js && recursive-copy -w app/quickstartPreload.js dist/quickstartPreload.js && recursive-copy -w app/excelImportPreload.js dist/excelImportPreload.js",
     "build:icon": "mkdirp buildRes && recursive-copy -w res/AppIcon.icns buildRes/icon.icns && recursive-copy -w res/blue_external_drive.icns buildRes/dmgIcon.icns",
     "build-assets": "npm run build:dir && npm run build:html && npm run build:icon && npm run build:preload",
     "build-dev": "npm run build-assets && webpack --mode development",
@@ -59,6 +59,7 @@
     "tadviewer": "^0.12.0"
   },
   "devDependencies": {
+    "@blueprintjs/core": "4.12.0",
     "@blueprintjs/icons": "^4.10.1",
     "@electron/notarize": "^2.3.2",
     "@types/command-line-args": "^5.2.0",
@@ -67,6 +68,7 @@
     "@types/react-dom": "^18.2.4",
     "@types/react-select": "^5.0.0",
     "@types/slickgrid": "^2.1.31",
+    "@types/yauzl": "3.4.0",
     "ajv": "^6.9.1",
     "css-loader": "^6.5.1",
     "duplicate-package-checker-webpack-plugin": "^3.0.0",
@@ -83,12 +85,14 @@
     "rimraf": "^5.0.5",
     "sass": "^1.80.6",
     "sass-loader": "^14.2.1",
+    "saxes": "6.0.0",
     "source-map-loader": "^3.0.1",
     "style-loader": "^3.3.1",
     "ts-loader": "^9.2.6",
     "webpack": "^5.65.0",
     "webpack-cli": "^4.9.1",
-    "webpack-node-externals": "^3.0.0"
+    "webpack-node-externals": "^3.0.0",
+    "yauzl": "3.4.0"
   },
   "build": {
     "appId": "net.mucsystem.tad",

@@ -17,6 +17,7 @@ import * as setup from "./setup";
 import * as quickStart from "./quickStart";
 import * as appMenu from "./appMenu";
 import * as appWindow from "./appWindow";
+import { registerExcelImportHandlers } from "./excelImportWindow";
 import { assertTrustedSender, registerSecureIpcHandlers } from "./ipcSecurity";
 import electron, { BrowserWindow, contextBridge, ipcMain } from "electron";
 import fs from "fs";
@@ -147,6 +148,8 @@ const appInit = (options: any) => {
     return newWindowFromDSPath(dsPath);
   });
   registerSecureIpcHandlers();
+  // MUC: Excel import wizard channels (they only answer the wizard window)
+  registerExcelImportHandlers();
   appMenu.createMenu(); // log.log('appInit: done')
 };
 

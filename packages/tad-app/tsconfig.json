@@ -19,5 +19,5 @@
     "downlevelIteration": true,
     "rootDirs": ["src/ts", "app"]
   },
-  "include": ["./src/*", "./app/*"]
+  "include": ["./src/*", "./app/*", "./app/excel/*", "./src/excelImport/*"]
 }

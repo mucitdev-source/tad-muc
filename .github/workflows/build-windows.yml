@@ -70,6 +70,11 @@ jobs:
       - name: Regression test (column filters, quick copy, filter values as constants)
         run: node tools/muc-security/excel-like-test.js
 
+      - name: Security + regression test (Import Data from Excel)
+        run: |
+          node tools/muc-security/excel-import-test.js
+          if ($LASTEXITCODE -ne 0) { throw "excel-import-test failed" }
+
       - name: Build and package the app
         working-directory: packages/tad-app
         run: |

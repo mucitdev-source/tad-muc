@@ -111,6 +111,24 @@ Satu-satunya perubahan pada permukaan IPC adalah kanal **`getOpenParams`** (invo
 
 Rincian per bug dan keputusan implementasi ada di laporan perbaikan; uji regresi baru ada di `validator-test.js` dan `excel-like-test.js` (bagian "Bugfix PRD").
 
+### Tahap 7 – Import Data from Excel (`docs/PRD-excel-import.md`)
+
+Menu baru **Import Data from Excel → Import & Gabungkan File Excel (.xlsx)...** (`Shift+Ctrl+I`) membuka wizard 4 langkah di jendela terpisah. Beberapa file/sheet `.xlsx` digabung menjadi satu berkas Parquet (ZSTD), lalu dapat langsung dibuka di Tad. Berkas input hanya dibaca.
+
+Alur data: XLSX di-*stream* (yauzl + saxes) di **worker thread** (pool `min(3, CPU-1)` workbook) → CSV sementara per sheet (nilai kosong = token NULL) → Parquet staging (semua VARCHAR; CSV langsung dihapus) → DuckDB `read_parquet(..., union_by_name = true)` + `CAST` → `<output>.partial-*` → cek jumlah baris → rename. Folder sementara `tad-excel-import-*` selalu dihapus (`finally`), juga saat batal atau gagal. Tipe kolom (opsi 5a): konflik tipe, teks, nilai error Excel, atau angka dengan nol di depan → VARCHAR, dengan alasan dicatat di ringkasan.
+
+| # | Perubahan | Berkas |
+|---|---|---|
+| H36 | Jendela wizard: `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, `webSecurity: true`, `spellcheck: false`; CSP sama ketatnya dengan jendela utama; seluruh teks dari workbook dirender sebagai teks React (tanpa `dangerouslySetInnerHTML`) | `app/excelImportWindow.ts`, `html/excel-import.html`, `src/excelImport/*` |
+| H37 | Preload `window.tadExcelImport` dengan allowlist kanal: invoke `excelImport:addFiles`, `addFolder`, `removeFile`, `clearFiles`, `scan`, `preview`, `buildSchema`, `chooseOutput`, `start`, `cancel`, `openResult`; terima `excelImport:scanProgress`, `progress`, `finished`. Listener tidak menerima objek event IPC. "Salin Ringkasan" memakai kanal `clipboard-write-text` yang sudah ada | `app/excelImportPreload.js` |
+| H38 | Setiap handler memanggil `assertTrustedSender` **dan** memastikan pengirim adalah jendela wizard itu sendiri. Halaman tidak pernah mengirim path: file input dikenal lewat `fileId` acak (dari dialog OS di proses utama), file output lewat `outputToken` dari dialog simpan. Semua parameter dari halaman divalidasi (sheet harus ada di hasil scan, baris header 1–10.000, opsi boolean). Output tidak boleh sama dengan salah satu input. Folder dijelajahi tanpa mengikuti symlink (kedalaman ≤ 12, ≤ 50.000 entri, ≤ 2.000 file); `~$*` dilewati; `.xls`/`.xlsb`/`.xlsm` ditolak dengan pesan | `app/excelImportWindow.ts` |
+| H39 | Parser XLSX untuk berkas tak tepercaya: `<!DOCTYPE`/`<!ENTITY` ditolak (anti XXE / *billion laughs*); entri ZIP dengan `..`, path absolut atau huruf drive ditolak; maksimal 5.000 entri; batas ukuran per bagian (XML kecil 64 MiB, sharedStrings 2 GiB, sheet 16 GiB) dan rasio kompresi > 1000 ditolak (anti ZIP bomb); `validateEntrySizes` yauzl aktif. Parsing hanya di worker thread dengan heap dibatasi 1.536 MB | `app/excel/xlsxStreamReader.ts`, `excelImportOrchestrator.ts` |
+| H40 | DuckDB scratch in-memory untuk penggabungan: `autoinstall_known_extensions` dan `autoload_known_extensions` = false, `memory_limit = '1GB'`, `temp_directory` di folder sementara; S3 tidak diinisialisasi (nol koneksi keluar). Path dan literal lewat `DuckDBDialect.stringLiteral` (H28: `'` digandakan, NUL ditolak), nama kolom lewat `DuckDBDialect.quoteCol`; CSV dibaca dengan `auto_detect = false` dan skema eksplisit. Diuji dengan nama kolom/sheet berisi `"`, `'`, `;` dan `DROP TABLE` | `packages/reltab-duckdb/src/reltab-duckdb.ts` (`createScratchDatabase`), `app/excel/excelImportOrchestrator.ts` |
+| H41 | Worker dibundel terpisah (`dist/excelWorker.bundle.js`, hanya modul bawaan Node yang eksternal) dan dijalankan dengan `new Worker(code, { eval: true })` dari isi berkas di dalam `app.asar`, sehingga tetap berjalan dengan fuse `OnlyLoadAppFromAsar`. yauzl/saxes hanya masuk bundle worker, tidak dimuat proses utama | `webpack.config.js`, `app/excel/excelImportOrchestrator.ts` |
+| H42 | Dependensi npm baru (versi dikunci, `devDependencies` karena dibundel): `yauzl` 3.4.0, `saxes` 6.0.0 (+ `xmlchars` 2.2.0 transitif), `@types/yauzl` 3.4.0; `@blueprintjs/core` 4.12.0 dideklarasikan eksplisit (sebelumnya hanya transitif lewat tadviewer). `npm audit`: 0 kerentanan. `npmRebuild` tetap `false` | `packages/tad-app/package.json` |
+
+Uji regresi dan keamanan: `node tools/muc-security/excel-import-test.js` (skenario PRD 7.1 no. 1–10: urutan sheet, header di baris 5, tanggal 1900/1904, XXE, *billion laughs*, path traversal, 5.001 entri, ZIP bomb, berkas bukan ZIP, gabung lewat rename, rename bentrok di sheet yang sama ditolak, konflik tipe, nol di depan, NULL vs `""`, CRLF di sel, injeksi SQL lewat nama kolom/sheet, 1 juta baris dengan RSS puncak < 1,5 GB, folder sementara terhapus, batal di tengah proses). Juga dijalankan di GitHub Actions.
+
 ## 3. Bukti Pengujian
 
 Lingkungan uji terisolasi: Ubuntu 24.04, Node 22.23, Xvfb, Electron dikendalikan melalui Chrome DevTools Protocol. Pembanding: build upstream asli (`272ffa0`, Electron 31.0.1) dengan data uji yang sama.
@@ -193,6 +211,8 @@ Ikuti `tools/muc-security/README.md`. Ringkasnya:
 - [ ] Buka `legit-pivot.tad` → pivot dan filter benar; buka `malicious-aggmap.tad` → ditolak, tidak ada berkas tertulis
 - [ ] `.duckdb` dan `.parquet` terbuka; berkas `.duckdb` tidak berubah
 - [ ] Export melalui *Browse* berhasil; export path manual meminta konfirmasi
+- [ ] `node tools/muc-security/excel-import-test.js` → `RESULT: PASS`
+- [ ] *Import Data from Excel*: gabungkan 2 file `.xlsx` (header di baris berbeda) → ringkasan sesuai, hasil terbuka di Tad, folder `%TEMP%\tad-excel-import-*` tidak tersisa, file input tidak berubah
 - [ ] `node tools/muc-security/check-fuses.js "C:\Program Files\Tad\Tad.exe"` → `RESULT: PASS`
 - [ ] `ELECTRON_RUN_AS_NODE` tidak menjalankan kode
 - [ ] Tidak ada koneksi keluar dari `Tad.exe`

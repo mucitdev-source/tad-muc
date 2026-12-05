@@ -1,5 +1,6 @@
 import * as appWindow from "./appWindow";
 import * as quickStart from "./quickStart";
+import * as excelImportWindow from "./excelImportWindow";
 import electron, {
   MenuItem,
   BaseWindow,
@@ -183,6 +184,20 @@ export const createMenu = () => {
       submenu: debugSubmenu as any,
     });
   }
+
+  // MUC: Excel import wizard (docs/PRD-excel-import.md), next to Help
+  template.push({
+    label: "Import Data from Excel",
+    submenu: [
+      {
+        label: "Import && Gabungkan File Excel (.xlsx)...",
+        accelerator: "Shift+CmdOrCtrl+I",
+        click: () => {
+          excelImportWindow.showExcelImport();
+        },
+      },
+    ],
+  });
 
   template.push({
     label: "Help",

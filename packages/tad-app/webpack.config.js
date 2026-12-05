@@ -28,7 +28,7 @@ function config(nodeEnv) {
           enforce: "pre",
           test: /\.js$/,
           loader: "source-map-loader",
-          exclude: [/node_modules\/export-to-csv/, /fast-csv/],
+          exclude: [/node_modules\/export-to-csv/, /fast-csv/, /saxes/, /xmlchars/],
         },
         {
           test: /\.less$/,
@@ -117,6 +117,8 @@ var render = {
   target: "web",
   entry: {
     tadapp: "./src/electronRenderMain.tsx",
+    // MUC: Excel import wizard page
+    excelImport: "./src/excelImportRenderMain.tsx",
   },
   resolve: {
     extensions: [".webpack.js", ".web.js", ".js", ".ts", ".tsx"],
@@ -145,6 +147,21 @@ var app = {
   },
 };
 
+// MUC: Excel import worker thread. yauzl / saxes are bundled in (only Node
+// built-ins stay external) so the packaged app needs nothing outside app.asar;
+// the main process reads this file from the asar and starts it with
+// new Worker(code, { eval: true }).
+var worker = {
+  target: "node",
+  entry: {
+    excelWorker: "./app/excel/excelImportWorker.ts",
+  },
+  externalsPresets: { node: true },
+  node: {
+    __dirname: false,
+    __filename: false,
+  },
+};
 function merge(config, env) {
   var merged = Object.assign({}, env, config);
   merged.plugins = (config.plugins || []).concat(env.plugins || []);
@@ -152,8 +169,16 @@ function merge(config, env) {
 }
 
 const configMap = {
-  development: [merge(app, development()), merge(render, development())],
-  production: [merge(app, production()), merge(render, production())],
+  development: [
+    merge(app, development()),
+    merge(render, development()),
+    merge(worker, development()),
+  ],
+  production: [
+    merge(app, production()),
+    merge(render, production()),
+    merge(worker, production()),
+  ],
 };
 
 module.exports = function (env, argv) {

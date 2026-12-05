@@ -1,0 +1,355 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  background: #f5f8fa;
+}
+
+#excel-import-root {
+  height: 100%;
+}
+
+.xi-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.xi-header {
+  padding: 12px 20px 8px 20px;
+  background: #fff;
+  border-bottom: 1px solid #d8e1e8;
+}
+
+.xi-header h1 {
+  margin: 0 0 8px 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.xi-steps {
+  display: flex;
+  gap: 6px;
+}
+
+.xi-step {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 3px;
+  background: #ebf1f5;
+  color: #5c7080;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.xi-step.active {
+  background: #137cbd;
+  color: #fff;
+  font-weight: 600;
+}
+
+.xi-step.done {
+  background: #d4e9f7;
+  color: #106ba3;
+}
+
+.xi-body {
+  flex: 1;
+  overflow: auto;
+  padding: 14px 20px;
+}
+
+.xi-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  background: #fff;
+  border-top: 1px solid #d8e1e8;
+}
+
+.xi-footer .xi-spacer {
+  flex: 1;
+}
+
+.xi-footer-msg {
+  color: #5c7080;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xi-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.xi-toolbar .bp4-control {
+  margin: 0 8px 0 4px;
+}
+
+.xi-muted {
+  color: #5c7080;
+}
+
+.xi-small {
+  font-size: 12px;
+}
+
+.xi-callout {
+  margin-bottom: 10px;
+}
+
+.xi-callout ul {
+  margin: 4px 0 0 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.xi-table {
+  width: 100%;
+  background: #fff;
+}
+
+.xi-table td,
+.xi-table th {
+  vertical-align: middle !important;
+}
+
+.xi-empty {
+  padding: 40px;
+  text-align: center;
+  color: #5c7080;
+  background: #fff;
+  border: 1px dashed #bfccd6;
+  border-radius: 3px;
+}
+
+/* step 2 */
+.xi-split {
+  display: flex;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.xi-sheet-list {
+  width: 380px;
+  min-width: 300px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.xi-sheet-scroll {
+  flex: 1;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+}
+
+.xi-file-group {
+  border-bottom: 1px solid #ebf1f5;
+}
+
+.xi-file-title {
+  padding: 6px 8px;
+  background: #f5f8fa;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xi-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 16px;
+  cursor: pointer;
+}
+
+.xi-sheet-row:hover {
+  background: #ebf1f5;
+}
+
+.xi-sheet-row.focused {
+  background: #d4e9f7;
+}
+
+.xi-sheet-row .bp4-control {
+  margin: 0;
+}
+
+.xi-sheet-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xi-preview {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.xi-preview-scroll {
+  flex: 1;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+}
+
+.xi-grid {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.xi-grid td,
+.xi-grid th {
+  border: 1px solid #e1e8ed;
+  padding: 2px 6px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xi-grid th {
+  background: #f5f8fa;
+  color: #5c7080;
+  font-weight: normal;
+  position: sticky;
+  top: 0;
+}
+
+.xi-grid .xi-rownum {
+  background: #f5f8fa;
+  color: #5c7080;
+  text-align: right;
+}
+
+.xi-grid tr.xi-above td {
+  color: #a7b6c2;
+}
+
+.xi-grid tr.xi-headrow td {
+  background: #fff3c4;
+  font-weight: 600;
+}
+
+.xi-grid td.xi-null {
+  background: #fafbfc;
+}
+
+.xi-options {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+}
+
+.xi-options .bp4-control {
+  margin-bottom: 4px;
+}
+
+.xi-header-input {
+  flex: 0 0 auto;
+  width: auto !important;
+}
+
+.xi-header-input input {
+  width: 70px !important;
+}
+
+/* step 3 */
+.xi-output-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  margin-top: 12px;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+}
+
+.xi-colerr {
+  color: #c23030;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.xi-excluded td {
+  opacity: 0.5;
+}
+
+.xi-name-input {
+  min-width: 200px;
+}
+
+/* step 4 */
+.xi-progress-box {
+  padding: 14px;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+  margin-bottom: 12px;
+}
+
+.xi-stats {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.xi-stat {
+  flex: 1;
+  min-width: 140px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid #d8e1e8;
+  border-radius: 3px;
+}
+
+.xi-stat-value {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.xi-stat-label {
+  color: #5c7080;
+  font-size: 12px;
+}
+
+.xi-section-title {
+  margin: 16px 0 6px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.xi-path {
+  word-break: break-all;
+}
+
+.xi-error {
+  color: #c23030;
+}
+
+.xi-warn {
+  color: #a66321;
+}
