@@ -174,7 +174,8 @@ const requestQueryView = async (
     aggMap[cid] = viewParams.getAggFn(baseSchema, cid);
   }
 
-  const filterQuery = baseQuery.filter(viewParams.filterExp);
+  const effectiveFilter = viewParams.effectiveFilterExp();
+  const filterQuery = baseQuery.filter(effectiveFilter);
   const ptree = await aggtree.vpivot(
     rt,
     filterQuery,
@@ -194,7 +195,7 @@ const requestQueryView = async (
   const filterRowCount = await fastFilterRowCount(
     rt,
     baseRowCount,
-    viewParams.filterExp,
+    effectiveFilter,
     filterQuery,
     onViewRowCount,
     onViewRowCountResolved

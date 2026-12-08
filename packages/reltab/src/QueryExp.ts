@@ -3,6 +3,7 @@ import {
   asString,
   BinValExp,
   cast,
+  parseNumberExp,
   col,
   ColumnExtendExp,
   constVal,
@@ -206,6 +207,7 @@ const reviverMap = {
   FilterExp: (v: any) => new FilterExp(v.op, v.opArgs),
   QueryExp: (v: any) => new QueryExp(v._rep),
   CastExp: (v: any) => cast(v.subExp, v.asType, v.safe === true),
+  ParseNumberExp: (v: any) => parseNumberExp(v.subExp, v.style),
   BinValExp: (v: any) => new BinValExp(v.op, v.lhs, v.rhs),
   UnaryValExp: (v: any) => new UnaryValExp(v.op, v.arg),
 };
@@ -548,6 +550,8 @@ const colExtendExpToJSStr = (colExp: ColumnExtendExp): string => {
       return `cast('${colExp.asType.sqlTypeName}', ${JSON.stringify(
         colExp.subExp
       )})`;
+    case "ParseNumberExp":
+      return `parseNumberExp(${JSON.stringify(colExp.subExp)}, "${colExp.style}")`;
     default:
       throw new Error(
         `colExtendExptoJSStr: unknown expType in column expression ${JSON.stringify(

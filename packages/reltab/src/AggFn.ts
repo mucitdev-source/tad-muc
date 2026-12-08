@@ -15,9 +15,14 @@ export type AggFn =
   | "sum"
   | "uniq"
   | "null"
-  | "nullstr";
+  | "nullstr"
+  | "countDistinct";
 
 export const basicAggFns: AggFn[] = ["min", "max", "uniq", "null"];
+// MUC: count(DISTINCT) only for text and numbers. In a pivot the leaf rows
+// share the column with the counts (UNION ALL): DuckDB unions BIGINT with
+// VARCHAR or a number, but not with DATE/TIME/BOOLEAN.
+export const stringAggFns: AggFn[] = basicAggFns.concat(["countDistinct"]);
 export const numericAggFns: AggFn[] = [
   "avg",
   "count",
@@ -26,4 +31,9 @@ export const numericAggFns: AggFn[] = [
   "sum",
   "uniq",
   "null",
+  "countDistinct",
 ];
+
+/** label shown in the aggregation menu */
+export const aggFnDisplayName = (fn: AggFn): string =>
+  fn === "countDistinct" ? "count distinct" : fn;

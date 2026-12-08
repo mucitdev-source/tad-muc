@@ -87,3 +87,34 @@
   flex: 1 0 auto;
   overflow: auto;
 }
+
+/* "=" / "<>" rows: typed value, add button, then the values as chips */
+.filter-editor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: @filter-row-value-width;
+}
+
+.filter-editor-chip-input {
+  width: 170px;
+}
+
+.filter-editor-chips .bp4-tag {
+  max-width: 220px;
+}
+
+.filter-editor-chip-note {
+  color: #c23030;
+  font-size: 12px;
+}
+
+.filter-editor-merge-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 6px;
+  font-size: 12px;
+  color: #a66321;
+}

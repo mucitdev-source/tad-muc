@@ -5,7 +5,11 @@ import { ViewParams } from "../ViewParams";
 import * as reltab from "reltab";
 import { StateRef } from "oneref";
 import { AppState } from "../AppState";
-import { COLUMN_TYPE_CHOICES } from "../columnTypes";
+import { COLUMN_TYPE_CHOICES, NOMINAL_AUTO } from "../columnTypes";
+import {
+  ColumnConversionDialog,
+  needsConversionPreview,
+} from "./ColumnConversion";
 
 export interface ColumnSelectorProps {
   schema: reltab.Schema;
@@ -29,6 +33,26 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
 }) => {
   const columnTypes = viewParams.columnTypes ?? {};
   const [typeError, setTypeError] = React.useState<string | null>(null);
+  // MUC: conversions that can lose values are previewed first
+  const [convRequest, setConvRequest] = React.useState<{
+    cid: string;
+    typeName: string;
+  } | null>(null);
+
+  const handleTypePick = (cid: string, name: string | null) => {
+    if (needsConversionPreview(name)) {
+      setConvRequest({ cid, typeName: name! });
+      return;
+    }
+    actions.setColumnType(cid, name, stateRef).catch((err) => {
+      console.error("setColumnType failed: ", err);
+      setTypeError(
+        `Tipe kolom ${schema.displayName(cid)} gagal diubah: ${
+          err?.message ?? String(err)
+        }`
+      );
+    });
+  };
 
   // MUC: pick another data type for a column (see columnTypes.ts)
   const renderTypeCell = (cid: string, colTypeName: string) => {
@@ -49,18 +73,7 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
           value={override ?? ""}
           title={title}
           aria-label={`Tipe data kolom ${schema.displayName(cid)}`}
-          onChange={(e) =>
-            actions
-              .setColumnType(cid, e.target.value || null, stateRef)
-              .catch((err) => {
-                console.error("setColumnType failed: ", err);
-                setTypeError(
-                  `Tipe kolom ${schema.displayName(cid)} gagal diubah: ${
-                    err?.message ?? String(err)
-                  }`
-                );
-              })
-          }
+          onChange={(e) => handleTypePick(cid, e.target.value || null)}
         >
           <option value="">{origName}</option>
           {/* MUC: no choice that is the same type as the file's (INTEGER on
@@ -74,6 +87,11 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
               {c.name}
             </option>
           ))}
+          {reltab.colIsString(rawSchema.columnType(cid)) ? (
+            <option value={NOMINAL_AUTO} title="angka dengan pemisah ribuan, format dideteksi">
+              {NOMINAL_AUTO}
+            </option>
+          ) : null}
         </select>
       </td>
     );
@@ -164,6 +182,11 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
   const columnRows = columnIds.map((cid) => renderColumnRow(cid));
   return (
     <div className="column-selector">
+      <ColumnConversionDialog
+        request={convRequest}
+        stateRef={stateRef}
+        onClose={() => setConvRequest(null)}
+      />
       {typeError ? (
         <div
           className="bp4-callout bp4-intent-danger tad-coltype-error"

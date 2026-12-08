@@ -18,6 +18,8 @@ import {
   Collapse,
 } from "@blueprintjs/core";
 import { GridPane, OpenURLFn } from "./GridPane";
+import { AmountColumnsBanner } from "./ColumnConversion";
+import { SearchBar } from "./SearchBar";
 import { Footer } from "./Footer";
 import { LoadingModal } from "./LoadingModal";
 import * as actions from "../actions";
@@ -237,6 +239,11 @@ type ExportBeginDialogProps = oneref.StateRefProps<AppState> & {
   ) => void;
 };
 
+// MUC: Excel sheet limit (1,048,576 rows incl. the header); kept equal to
+// MAX_DATA_ROWS_PER_SHEET in tad-app/app/xlsxWriter.ts
+const XLSX_ROWS_PER_SHEET = 1048575;
+const XLSX_SLOW_ROWS = 3000000;
+
 const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
   appState,
   stateRef,
@@ -284,6 +291,23 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
       });
     }
   }
+  // MUC: what the user should know before exporting
+  const exportNotes: string[] = [];
+  const exportRows = viewState?.queryView?.filterRowCount ?? 0;
+  if (viewState?.viewParams.searchExp != null) {
+    exportNotes.push("Pencarian aktif: hanya baris yang cocok yang diekspor.");
+  }
+  if (exportFormat === "xlsx" && exportRows > XLSX_ROWS_PER_SHEET) {
+    const sheets = Math.ceil(exportRows / XLSX_ROWS_PER_SHEET);
+    exportNotes.push(
+      `Data ${exportRows.toLocaleString("id-ID")} baris akan dibagi ke ${sheets} sheet (maks. ${XLSX_ROWS_PER_SHEET.toLocaleString("id-ID")} baris per sheet).`
+    );
+  }
+  if (exportFormat === "xlsx" && exportRows > XLSX_SLOW_ROWS) {
+    exportNotes.push(
+      "Excel bisa lambat membuka berkas sebesar ini. Pertimbangkan Parquet."
+    );
+  }
   const parquetOptionsSection =
     exportFormat === "parquet" ? (
       <ParquetOptionsSection
@@ -310,9 +334,15 @@ const ExportBeginDialog: React.FunctionComponent<ExportBeginDialogProps> = ({
             options={[
               { label: "Parquet", value: "parquet" },
               { label: "CSV", value: "csv" },
+              { label: "Excel (.xlsx)", value: "xlsx" },
             ]}
           />
         </FormGroup>
+        {exportNotes.map((n) => (
+          <p key={n} className="tad-export-note">
+            {n}
+          </p>
+        ))}
         <FormGroup label="Export To File" labelFor="export-path">
           <InputGroup
             id="export-path"
@@ -474,6 +504,8 @@ export const AppPane: React.FunctionComponent<AppPaneProps> = ({
     centerPane = (
       <div className="center-app-pane">
         {loadingModal}
+        <SearchBar viewState={viewState} stateRef={stateRef} />
+        <AmountColumnsBanner viewState={viewState} stateRef={stateRef} />
         <GridPane
           appState={appState}
           viewState={appState.viewState}

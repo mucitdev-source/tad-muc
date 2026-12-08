@@ -7,6 +7,7 @@ import { DelayedCalcFooter } from "./DelayedCalcFooter";
 import { StateRef } from "oneref";
 import { useState } from "react";
 import { FilterExp, SubExp } from "reltab";
+import { mergeableEqRows, mergeEqRows } from "../multiValueFilter";
 
 type RefUpdater = (f: (s: AppState) => AppState) => void;
 
@@ -41,6 +42,14 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
   const [op, setOp] = useState(filterExp != null ? filterExp.op : "AND");
   const [opArgs, setOpArgs] = useState(getOpArgs(filterExp));
   const [dirty, setDirty] = useState(false);
+  // bumped after a merge so the rows re-read their (changed) conditions
+  const [rowGen, setRowGen] = useState(0);
+
+  const handleMerge = (group: { columnId: string; rows: number[] }) => {
+    setOpArgs(mergeEqRows(opArgs, group));
+    setRowGen((g) => g + 1);
+    setDirty(true);
+  };
 
   const handleAddRow = () => {
     setOpArgs(opArgs.concat(null));
@@ -83,6 +92,8 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
     handleApply();
   };
 
+  // "=" rows of one column joined with AND: offer to merge (shown after the last)
+  const mergeGroups = mergeableEqRows(op, opArgs);
   const feRows = opArgs.map((re, idx) => {
     if (re != null && re.expType === "FilterExp") {
       // a grouped condition, e.g. a column filter "(c IN (...) OR c IS NULL)"
@@ -102,16 +113,28 @@ export const FilterEditor: React.FunctionComponent<FilterEditorProps> = ({
         </div>
       );
     }
+    const group = mergeGroups.find((g) => g.rows[g.rows.length - 1] === idx);
     return (
-      <FilterEditorRow
-        appState={appState}
-        stateRef={stateRef}
-        key={"fe-row-" + idx}
-        schema={schema}
-        relExp={re as reltab.BinRelExp | reltab.UnaryRelExp}
-        onDeleteRow={() => handleDeleteRow(idx)}
-        onUpdate={(re) => handleUpdateRow(idx, re)}
-      />
+      <React.Fragment key={"fe-row-" + idx + "-" + rowGen}>
+        <FilterEditorRow
+          appState={appState}
+          stateRef={stateRef}
+          schema={schema}
+          relExp={re as reltab.BinRelExp | reltab.UnaryRelExp}
+          onDeleteRow={() => handleDeleteRow(idx)}
+          onUpdate={(re) => handleUpdateRow(idx, re)}
+        />
+        {group ? (
+          <div className="filter-editor-merge-hint">
+            <span>
+              {`${schema.displayName(group.columnId)} tidak bisa sama dengan ${
+                group.rows.length
+              } nilai sekaligus, jadi hasilnya kosong.`}
+            </span>
+            <Button small text="Gabungkan" onClick={() => handleMerge(group)} />
+          </div>
+        ) : null}
+      </React.Fragment>
     );
   });
 

@@ -18,6 +18,8 @@ export interface SQLDialect {
   stringLiteral?(s: string): string;
   /** true if the dialect has TRY_CAST (used for CastExp with safe: true) */
   readonly tryCastSupported?: boolean;
+  /** SQL for ParseNumberExp (text amount -> number); only DuckDB has it */
+  parseNumberSql?(subExpStr: string, style: "id" | "en"): string;
   ppAggNull(aggStr: string, subExpStr: string, expType: ColumnType): string;
 
   queryToSql(

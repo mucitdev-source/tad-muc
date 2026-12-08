@@ -6,6 +6,7 @@ import * as reltab from "reltab"; // eslint-disable-line
 
 import { TextFormatOptions } from "./TextFormatOptions";
 import { NumFormatOptions } from "./NumFormatOptions";
+import { combineFilters } from "./searchFilter";
 import {
   CellFormatter,
   ClickHandler,
@@ -101,6 +102,9 @@ export interface ViewParamsProps {
   filterExp: reltab.FilterExp; // toggle element membership in array:
   // MUC: per-column data type overrides (column id -> SQL type name), see columnTypes.ts
   columnTypes: { [cid: string]: string };
+  // MUC: Ctrl+F search (searchFilter.ts); combined with filterExp, never saved
+  searchExp: reltab.FilterExp | null;
+  searchText: string;
 }
 
 const defaultViewParamsProps: ViewParamsProps = {
@@ -118,6 +122,8 @@ const defaultViewParamsProps: ViewParamsProps = {
   showHiddenCols: false,
   filterExp: new reltab.FilterExp(),
   columnTypes: {},
+  searchExp: null,
+  searchText: "",
 };
 
 const defaultCellFormatter =
@@ -152,6 +158,13 @@ export class ViewParams
   public readonly showHiddenCols!: boolean;
   public readonly filterExp!: reltab.FilterExp; // toggle element membership in array:
   public readonly columnTypes!: { [cid: string]: string };
+  public readonly searchExp!: reltab.FilterExp | null;
+  public readonly searchText!: string;
+
+  /** the filter the view and the export use: filterExp AND the search */
+  effectiveFilterExp(): reltab.FilterExp {
+    return combineFilters(this.filterExp, this.searchExp);
+  }
 
   toggleArrElem(propName: string, cid: string): ViewParams {
     const arr = this.get(propName as keyof ViewParamsProps) as any[];
@@ -296,7 +309,16 @@ export class ViewParams
   }
 
   static deserialize(js: any): ViewParams {
-    const { defaultFormats, openPaths, filterExp, columnFormats, ...rest } = js;
+    // MUC: a search is never restored from a file (searchExp, searchText dropped)
+    const {
+      defaultFormats,
+      openPaths,
+      filterExp,
+      columnFormats,
+      searchExp: _searchExp,
+      searchText: _searchText,
+      ...rest
+    } = js;
     const defaultFormatsObj = FormatDefaults.deserialize(defaultFormats);
     const openPathsObj = new PathTree(openPaths._rep);
     let filterExpObj;

@@ -211,7 +211,12 @@ const init = async () => {
         return;
       }
       const { dsPath } = viewState;
-      const viewParamsJS = (viewState.viewParams as any).toJS(); // weird typing issue with immmutable
+      const {
+        searchExp: _searchExp,
+        searchText: _searchText,
+        ...viewParamsJS
+      } = (viewState.viewParams as any).toJS(); // weird typing issue with immmutable
+      // MUC: the Ctrl+F search is not part of the saved file
       const serState = {
         dsPath,
         viewParams: viewParamsJS,
@@ -241,7 +246,8 @@ const init = async () => {
       const viewParams = viewState.viewParams;
       const filterRowCount = viewState.queryView.filterRowCount;
       const queryObj = {
-        query: baseQuery.filter(viewParams.filterExp),
+        // MUC: the rows on screen, Ctrl+F search included
+        query: baseQuery.filter(viewParams.effectiveFilterExp()),
         filterRowCount,
         // MUC: export runs on this window's own data source
         sourceId: viewState.dbc.sourceId,

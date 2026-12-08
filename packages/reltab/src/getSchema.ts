@@ -244,6 +244,8 @@ export const getOrInferColumnType = (
       return dialect.coreColumnTypes.string;
     case "CastExp":
       return colExp.asType;
+    case "ParseNumberExp":
+      return dialect.coreColumnTypes.real;
     case "ConstVal":
       switch (typeof colExp.val) {
         case "number":

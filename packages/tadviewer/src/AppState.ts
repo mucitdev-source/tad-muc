@@ -11,7 +11,7 @@ import type { ViewParams } from "./ViewParams";
  * Just a single view in a single untabbed window for now.
  */
 
-export type ExportFormat = "csv" | "parquet";
+export type ExportFormat = "csv" | "parquet" | "xlsx";
 
 export interface ParquetExportOptions {
   compression: "uncompressed" | "snappy" | "gzip" | "zstd";

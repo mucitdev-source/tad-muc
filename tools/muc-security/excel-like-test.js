@@ -321,8 +321,11 @@ const main = async () => {
     check("sanitize keeps only known types of existing columns",
       JSON.stringify(types) === JSON.stringify({ gl: "VARCHAR", angka_teks: "DECIMAL", tgl_teks: "DATE" }),
       JSON.stringify(types));
-    check("type names offered: INTEGER DECIMAL CHAR VARCHAR TEXT DATE TIME DATETIME",
-      CT.COLUMN_TYPE_CHOICES.map((c) => c.name).join(" ") === "INTEGER DECIMAL CHAR VARCHAR TEXT DATE TIME DATETIME");
+    // NOMINAL entries: docs/PRD-produktivitas-konsultan.md F5
+    check("type names offered: INTEGER DECIMAL NOMINAL x2 CHAR VARCHAR TEXT DATE TIME DATETIME",
+      CT.COLUMN_TYPE_CHOICES.map((c) => c.name).join(" | ") ===
+        "INTEGER | DECIMAL | NOMINAL (1.234.567,89) | NOMINAL (1,234,567.89) | CHAR | VARCHAR | TEXT | DATE | TIME | DATETIME",
+      CT.COLUMN_TYPE_CHOICES.map((c) => c.name).join(" | "));
     check("older saved names still load (BIGINT -> INTEGER, DOUBLE -> DECIMAL)",
       JSON.stringify(CT.sanitizeColumnTypes({ gl: "BIGINT", angka_teks: "DOUBLE" }, qcols)) ===
       JSON.stringify({ gl: "INTEGER", angka_teks: "DECIMAL" }));

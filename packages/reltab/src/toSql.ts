@@ -402,6 +402,7 @@ const isConstExtendExp = (colExp: ColumnExtendExp): boolean => {
     case "UnaryValExp":
       return isConstExtendExp(colExp.arg);
     case "CastExp":
+    case "ParseNumberExp":
       return isConstExtendExp(colExp.subExp);
     default:
       throw new Error(

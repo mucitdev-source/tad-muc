@@ -19,7 +19,14 @@ export interface ColumnTypeChoice {
   castTo: string;
   kind: reltab.ColumnKind;
   description: string;
+  /** MUC: text amount with thousands separators (reltab.parseNumberExp) */
+  parseStyle?: reltab.NumberStyle;
 }
+
+/** picker entry that detects the amount format first; never stored */
+export const NOMINAL_AUTO = "NOMINAL (deteksi otomatis)";
+export const NOMINAL_ID = "NOMINAL (1.234.567,89)";
+export const NOMINAL_EN = "NOMINAL (1,234,567.89)";
 
 // Names as Tad shows them. Tad already shows BIGINT columns as INTEGER and
 // DECIMAL columns as DOUBLE, so INTEGER is converted to BIGINT (no 32-bit
@@ -28,6 +35,8 @@ export interface ColumnTypeChoice {
 export const COLUMN_TYPE_CHOICES: ColumnTypeChoice[] = [
   { name: "INTEGER", castTo: "BIGINT", kind: "integer", description: "bilangan bulat" },
   { name: "DECIMAL", castTo: "DOUBLE", kind: "real", description: "bilangan desimal" },
+  { name: NOMINAL_ID, castTo: "DOUBLE", kind: "real", parseStyle: "id", description: "format Indonesia: titik ribuan, koma desimal" },
+  { name: NOMINAL_EN, castTo: "DOUBLE", kind: "real", parseStyle: "en", description: "format Inggris: koma ribuan, titik desimal" },
   { name: "CHAR", castTo: "VARCHAR", kind: "string", description: "teks" },
   { name: "VARCHAR", castTo: "VARCHAR", kind: "string", description: "teks" },
   { name: "TEXT", castTo: "VARCHAR", kind: "string", description: "teks" },
@@ -68,6 +77,97 @@ export const sanitizeColumnTypes = (
 
 const TMP_PREFIX = "_tadtype_";
 
+/** the column converted to the choice (NULL where it cannot be read) */
+export const conversionExp = (
+  cid: string,
+  choice: ColumnTypeChoice
+): reltab.ValExp =>
+  choice.parseStyle
+    ? reltab.parseNumberExp(reltab.col(cid), choice.parseStyle)
+    : reltab.cast(
+        reltab.col(cid),
+        new reltab.ColumnType(choice.castTo, choice.kind),
+        true
+      );
+
+/** a choice whose conversion can fail (numbers, dates); text never fails */
+export const conversionCanFail = (choice: ColumnTypeChoice): boolean =>
+  choice.kind !== "string";
+
+export interface ConversionPreview {
+  /** non-empty values of the column */
+  nonEmpty: number;
+  /** of those, values that become empty after the conversion */
+  failed: number;
+  /** distinct sample values with their converted value */
+  samples: { from: string; to: any }[];
+  /** distinct values that cannot be converted */
+  failedSamples: string[];
+}
+
+const PREVIEW_SAMPLES = 10;
+/** distinct values read to detect the amount format */
+export const DETECT_SAMPLE = 10000;
+
+/** rows where the column holds something (NULL and '' do not count) */
+const nonEmptyRows = (
+  rawQuery: reltab.QueryExp,
+  rawSchema: reltab.Schema,
+  cid: string
+): reltab.QueryExp => {
+  let f = reltab.and().isNotNull(reltab.col(cid));
+  if (reltab.colIsString(rawSchema.columnType(cid))) {
+    f = f.chainBinRelExp("NEQ", reltab.col(cid), reltab.constVal(""));
+  }
+  return rawQuery.filter(f);
+};
+
+/** distinct non-empty values of a column, as text, for format detection */
+export const sampleColumnValues = async (
+  dbc: reltab.DataSourceConnection,
+  rawQuery: reltab.QueryExp,
+  rawSchema: reltab.Schema,
+  cid: string,
+  limit = DETECT_SAMPLE
+): Promise<string[]> => {
+  const q = nonEmptyRows(rawQuery, rawSchema, cid).distinct(cid);
+  const res = await dbc.evalQuery(q, 0, limit);
+  return res.rowData.map((r) => String(r[cid]));
+};
+
+/** what the conversion would do, computed before it is applied */
+export const previewConversion = async (
+  dbc: reltab.DataSourceConnection,
+  rawQuery: reltab.QueryExp,
+  rawSchema: reltab.Schema,
+  cid: string,
+  choice: ColumnTypeChoice
+): Promise<ConversionPreview> => {
+  const allCols = new Set(rawSchema.columns);
+  let conv = "_tadconv";
+  while (allCols.has(conv)) conv = "_" + conv;
+  const base = nonEmptyRows(rawQuery, rawSchema, cid);
+  const distinctConv = base
+    .distinct(cid)
+    .extend(conv, conversionExp(cid, choice));
+  const failedQ = distinctConv.filter(reltab.and().isNull(reltab.col(conv)));
+  const okRows = base
+    .extend(conv, conversionExp(cid, choice))
+    .filter(reltab.and().isNotNull(reltab.col(conv)));
+  const [nonEmpty, ok, samples, failedSamples] = await Promise.all([
+    dbc.rowCount(base),
+    dbc.rowCount(okRows),
+    dbc.evalQuery(distinctConv, 0, PREVIEW_SAMPLES),
+    dbc.evalQuery(failedQ, 0, PREVIEW_SAMPLES),
+  ]);
+  return {
+    nonEmpty,
+    failed: nonEmpty - ok,
+    samples: samples.rowData.map((r) => ({ from: String(r[cid]), to: r[conv] })),
+    failedSamples: failedSamples.rowData.map((r) => String(r[cid])),
+  };
+};
+
 /**
  * Apply the type overrides to the query read from the file.
  * `queryColumns` are the columns of rawQuery itself (without the "Rec"
@@ -93,8 +193,7 @@ export const applyColumnTypes = (
     const choice = choiceOf(types[cid])!;
     const tmp = prefix + i;
     tmpOf[cid] = tmp;
-    const ct = new reltab.ColumnType(choice.castTo, choice.kind);
-    q = q.extend(tmp, reltab.cast(reltab.col(cid), ct, true), {
+    q = q.extend(tmp, conversionExp(cid, choice), {
       displayName: rawSchema.displayName(cid),
     });
   });

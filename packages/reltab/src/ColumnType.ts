@@ -1,4 +1,4 @@
-import { AggFn, numericAggFns, basicAggFns } from "./AggFn";
+import { AggFn, numericAggFns, basicAggFns, stringAggFns } from "./AggFn";
 
 // Classification of column types:
 export type ColumnKind =
@@ -99,6 +99,9 @@ export const colIsString = (ct: ColumnType) => ct.kind === "string";
 export const aggFns = (ct: ColumnType): AggFn[] => {
   if (colIsNumeric(ct)) {
     return numericAggFns;
+  }
+  if (colIsString(ct)) {
+    return stringAggFns;
   }
   return basicAggFns;
 };

@@ -131,15 +131,19 @@ var render = {
   },
 };
 
+var MAIN_BUNDLED = ["yazl", "buffer-crc32"];
+
 var app = {
   target: "electron-main",
   entry: {
     main: "./app/main.ts",
   },
   externalsPresets: { node: true }, // in order to ignore built-in modules like path, fs, etc.
+  // MUC: yazl (Excel export ZIP writer) is bundled into main.js, like the
+  // worker bundles yauzl / saxes, so the packaged app needs nothing outside app.asar
   externals: [
-    nodeExternals(),
-    nodeExternals({ modulesDir: "../../node_modules" }),
+    nodeExternals({ allowlist: MAIN_BUNDLED }),
+    nodeExternals({ modulesDir: "../../node_modules", allowlist: MAIN_BUNDLED }),
   ],
   node: {
     __dirname: false,

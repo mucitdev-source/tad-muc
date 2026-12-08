@@ -118,13 +118,21 @@ const textOpToSqlWhere = (
   let ret;
 
   if (op === "IN" || op === "NOTIN") {
-    const inVals: Array<string> = rhs.val as any;
+    const inVals: Array<string | number | bigint> = rhs.val as any;
     // MUC: "IN ()" is a syntax error; an empty list matches nothing (IN) or
     // everything (NOT IN).
     if (inVals.length === 0) {
       return op === "IN" ? "(1 = 0)" : "(1 = 1)";
     }
-    const inStr = inVals.map((v) => sqlStringLiteral(dialect, v)).join(", ");
+    // MUC: numbers (several "=" values on a numeric column) are numeric
+    // literals; the validator only lets finite numbers and bigints through.
+    const inStr = inVals
+      .map((v) =>
+        typeof v === "bigint" || (typeof v === "number" && Number.isFinite(v))
+          ? String(v)
+          : sqlStringLiteral(dialect, String(v))
+      )
+      .join(", ");
     ret = valExpToSqlStr(dialect, lhs) + " " + negStr + "IN (" + inStr + ")";
   } else {
     // assume match operator:

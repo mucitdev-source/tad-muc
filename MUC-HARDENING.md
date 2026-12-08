@@ -129,6 +129,20 @@ Alur data: XLSX di-*stream* (yauzl + saxes) di **worker thread** (pool `min(3, C
 
 Uji regresi dan keamanan: `node tools/muc-security/excel-import-test.js` (skenario PRD 7.1 no. 1–10: urutan sheet, header di baris 5, tanggal 1900/1904, XXE, *billion laughs*, path traversal, 5.001 entri, ZIP bomb, berkas bukan ZIP, gabung lewat rename, rename bentrok di sheet yang sama ditolak, konflik tipe, nol di depan, NULL vs `""`, CRLF di sel, injeksi SQL lewat nama kolom/sheet, 1 juta baris dengan RSS puncak < 1,5 GB, folder sementara terhapus, batal di tengah proses). Juga dijalankan di GitHub Actions.
 
+### Tahap 8 – Produktivitas konsultan (`docs/PRD-produktivitas-konsultan.md`)
+
+Lima fitur: **Count Distinct** (agregat `count distinct`), **filter multi-nilai** (beberapa nilai `=`/`<>` dalam satu baris filter menjadi `IN`/`NOT IN`, termasuk kolom angka), **tipe kolom NOMINAL** (`1.234.567,89` / `1,234,567.89` dibaca sebagai angka, dengan pratinjau sebelum konversi), **Cari (`Ctrl+F`)** di seluruh kolom, dan **Export ke Excel (`.xlsx`)**. Tidak ada kanal IPC baru.
+
+| # | Perubahan | Berkas |
+|---|---|---|
+| H43 | Validator: agregat `countDistinct` di-whitelist; node baru `ParseNumberExp` hanya menerima `style` `id`/`en` dan dirender dengan templat SQL tetap (`DuckDBDialect.parseNumberSql`); daftar `IN` kini boleh berisi angka hingga/bigint, tetapi tetap menolak null, boolean, objek, dan daftar bersarang. Angka di `IN` ditulis sebagai literal angka, teks tetap lewat `stringLiteral` (H28) | `packages/reltab/src/queryValidation.ts`, `defs.ts`, `FilterExp.ts`, `dialects/DuckDBDialect.ts` |
+| H44 | Pencarian `Ctrl+F` disimpan terpisah dari filter (`ViewParams.searchExp`), dibangun hanya dari node AST (`CONTAINS` dengan escape H34), dan **tidak pernah** ikut tersimpan atau terbaca dari berkas `.tad` | `packages/tadviewer/src/searchFilter.ts`, `ViewParams.ts`, `packages/tad-app/src/electronRenderMain.tsx` |
+| H45 | Export `.xlsx`: whitelist format main process menjadi `csv`/`parquet`/`xlsx` (ekstensi wajib cocok, konfirmasi path manual tetap berlaku); format dari halaman juga divalidasi sebelum dialog simpan dibuka. Writer tidak pernah menulis rumus (`<f>`), jadi teks `=`, `+`, `-`, `@` tetap teks; XML di-escape dan karakter terlarang XML 1.0 dibuang; bilangan bulat > 15 digit ditulis sebagai teks; `docProps` hanya berisi `Tad MUC` (tanpa nama pengguna/path); berkas ditulis ke nama sementara lalu di-*rename*, dan dihapus bila gagal | `packages/tad-app/app/xlsxWriter.ts`, `fileExport.ts`, `appWindow.ts` |
+| H46 | Dependensi baru (versi dikunci, `devDependencies` karena dibundel ke `main.bundle.js` lewat `allowlist` `webpack-node-externals`, tidak ada modul baru di luar `app.asar`): `yazl` 3.3.1 (MIT; `buffer-crc32` transitif sudah dipakai `yauzl`), `@types/yazl` 3.3.1. Ekstensi DuckDB `excel` tidak dipakai (H5) | `packages/tad-app/package.json`, `webpack.config.js` |
+| H47 | Konversi tipe kolom yang bisa gagal (angka, tanggal, NOMINAL) menampilkan pratinjau jumlah nilai yang akan menjadi kosong sebelum diterapkan, sehingga nominal tidak lagi hilang diam-diam | `packages/tadviewer/src/columnTypes.ts`, `components/ColumnConversion.tsx` |
+
+Uji regresi dan keamanan: `node tools/muc-security/konsultan-test.js` (DuckDB sungguhan; export dibaca ulang dengan `xlsxStreamReader.ts`).
+
 ## 3. Bukti Pengujian
 
 Lingkungan uji terisolasi: Ubuntu 24.04, Node 22.23, Xvfb, Electron dikendalikan melalui Chrome DevTools Protocol. Pembanding: build upstream asli (`272ffa0`, Electron 31.0.1) dengan data uji yang sama.
@@ -200,7 +214,7 @@ Sebelum distribusi:
 | Fuse `GrantFileProtocolExtraPrivileges` masih aktif dan validasi integritas ASAR belum diaktifkan | Pindahkan pemuatan UI dari `file://` ke custom protocol dan upgrade `electron-builder` (≥ 25) agar integritas ASAR dapat diaktifkan |
 | Executable dan installer belum ditandatangani (code signing) | Gunakan sertifikat code signing perusahaan; prasyarat bila menerapkan AppLocker/WDAC |
 | Dependensi UI lama (React 18, Blueprint 4, `slickgrid-es6`, jQuery 2 di halaman dokumentasi) | Siklus pembaruan dependensi dan `npm audit` sebelum setiap rilis |
-| Hasil export CSV/Parquet berupa berkas tanpa enkripsi | Diatur melalui SOP: export hanya ke penyimpanan Microsoft 365 perusahaan (OneDrive/SharePoint), bukan media lepas |
+| Hasil export CSV/Parquet/Excel berupa berkas tanpa enkripsi | Diatur melalui SOP: export hanya ke penyimpanan Microsoft 365 perusahaan (OneDrive/SharePoint), bukan media lepas |
 
 ## 6. Uji Fungsional dan Keamanan Sebelum Distribusi
 
@@ -213,6 +227,9 @@ Ikuti `tools/muc-security/README.md`. Ringkasnya:
 - [ ] Export melalui *Browse* berhasil; export path manual meminta konfirmasi
 - [ ] `node tools/muc-security/excel-import-test.js` → `RESULT: PASS`
 - [ ] *Import Data from Excel*: gabungkan 2 file `.xlsx` (header di baris berbeda) → ringkasan sesuai, hasil terbuka di Tad, folder `%TEMP%\tad-excel-import-*` tidak tersisa, file input tidak berubah
+- [ ] `node tools/muc-security/konsultan-test.js` → `RESULT: PASS`
+- [ ] Export `.xlsx` hasil filter terbuka di Excel tanpa pesan *repair*; NPWP 16 digit tetap utuh; teks `=1+1` tetap teks
+- [ ] Kolom nominal `1.234.567,89` diubah ke `NOMINAL` → pratinjau menampilkan jumlah nilai gagal; total di pivot benar
 - [ ] `node tools/muc-security/check-fuses.js "C:\Program Files\Tad\Tad.exe"` → `RESULT: PASS`
 - [ ] `ELECTRON_RUN_AS_NODE` tidak menjalankan kode
 - [ ] Tidak ada koneksi keluar dari `Tad.exe`

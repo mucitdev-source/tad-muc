@@ -435,10 +435,14 @@ const browseExportPath = async (
   if (!win) {
     return;
   }
-  const { exportFormat } = browseInfo;
+  const { exportFormat } = browseInfo ?? {};
+  // MUC: only known formats reach the native dialog's filter
+  if (typeof exportFormat !== "string" || !EXPORT_FORMATS.has(exportFormat)) {
+    return;
+  }
 
   const fmtFilter = {
-    name: `${exportFormat} files`,
+    name: EXPORT_FILTER_NAMES[exportFormat],
     extensions: [exportFormat],
   };
 
@@ -455,11 +459,16 @@ const browseExportPath = async (
 
 /*
  * MUC hardening: the export path arrives from the renderer (and can be typed
- * by hand). Only allow csv/parquet, require an absolute path whose extension
- * matches the format, and ask the user to confirm in a native dialog unless
- * the path was chosen through the native Save dialog.
+ * by hand). Only allow csv/parquet/xlsx, require an absolute path whose
+ * extension matches the format, and ask the user to confirm in a native
+ * dialog unless the path was chosen through the native Save dialog.
  */
-const EXPORT_FORMATS = new Set(["csv", "parquet"]);
+const EXPORT_FORMATS = new Set(["csv", "parquet", "xlsx"]);
+const EXPORT_FILTER_NAMES: { [fmt: string]: string } = {
+  csv: "CSV files",
+  parquet: "Parquet files",
+  xlsx: "Excel Workbook",
+};
 const approvedExportPaths = new Map<number, string>();
 
 const checkExportRequest = (

@@ -47,7 +47,15 @@ const ppAggDefault = (
   colType: ColumnType
 ) => aggStr + "(" + subExpStr + ")";
 
+const ppAggCountDistinct = (
+  dialect: SQLDialect,
+  aggStr: string,
+  subExpStr: string,
+  colType: ColumnType
+) => `count(DISTINCT ${subExpStr})`;
+
 const ppAggMap: { [aggStr: string]: PPAggFn } = {
+  countDistinct: ppAggCountDistinct,
   uniq: ppAggUniq,
   null: ppAggNull,
   nullstr: ppAggNullStr,

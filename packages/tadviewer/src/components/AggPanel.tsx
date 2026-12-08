@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ColumnList } from "./ColumnList";
 import { ColumnListType, ColumnListTypes } from "./defs";
-import { aggFns, Schema } from "reltab";
+import { aggFns, aggFnDisplayName, Schema } from "reltab";
 import { AggFn } from "reltab"; // eslint-disable-line
 
 import { ViewParams } from "../ViewParams";
@@ -20,8 +20,16 @@ const aggSelect = (
   const mkOption = (aggName: string) => {
     const key = "agg-" + cid + "-" + aggName;
     return (
-      <option key={key} value={aggName}>
-        {aggName}
+      <option
+        key={key}
+        value={aggName}
+        title={
+          aggName === "countDistinct"
+            ? "Jumlah nilai unik. Nilai kosong tidak dihitung."
+            : undefined
+        }
+      >
+        {aggFnDisplayName(aggName as AggFn)}
       </option>
     );
   };

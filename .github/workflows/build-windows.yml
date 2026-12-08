@@ -75,6 +75,11 @@ jobs:
           node tools/muc-security/excel-import-test.js
           if ($LASTEXITCODE -ne 0) { throw "excel-import-test failed" }
 
+      - name: Regression test (count distinct, multi-value filters, amounts, search, Excel export)
+        run: |
+          node tools/muc-security/konsultan-test.js
+          if ($LASTEXITCODE -ne 0) { throw "konsultan-test failed" }
+
       - name: Build and package the app
         working-directory: packages/tad-app
         run: |

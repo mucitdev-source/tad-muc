@@ -6,6 +6,7 @@ import { BrowserWindow, dialog } from "electron";
 import { DataSourceId, DbDataSource } from "reltab";
 import { ExportFormat, ParquetExportOptions } from "tadviewer";
 import path from "path";
+import { XlsxWriter } from "./xlsxWriter";
 
 const PARQUET_COMPRESSIONS = new Set(["uncompressed", "snappy", "gzip", "zstd"]);
 
@@ -67,6 +68,8 @@ export const exportFile = async (
       parquetExportOptions,
       sourceId
     );
+  } else if (exportFormat === "xlsx") {
+    return exportXlsx(win, exportPath, filterRowCount, query, sourceId);
   } else {
     exportFailed(
       win,
@@ -193,4 +196,67 @@ const exportCSV = async (
   sendSafe(win, "export-progress", {
     percentComplete: 1,
   });
+};
+
+/*
+ * MUC: Excel export (docs/PRD-produktivitas-konsultan.md F1). Same rows and
+ * batches as the CSV export; xlsxWriter.ts writes the workbook to a temporary
+ * file that is renamed only when complete.
+ */
+const exportXlsx = async (
+  win: BrowserWindow,
+  saveFilename: string,
+  filterRowCount: number,
+  query: reltab.QueryExp,
+  sourceId: DataSourceId
+) => {
+  sendSafe(win, "open-export-progress-dialog", {
+    openState: true,
+    exportPathBaseName: path.basename(saveFilename),
+    exportPercent: 0,
+  });
+  let writer: XlsxWriter | null = null;
+  try {
+    const appRtc = await exportConnection(sourceId);
+    const schema = await appRtc.getSchema(query);
+    const columns = schema.columns.map((cid) => {
+      const ct = schema.columnType(cid);
+      return {
+        header: schema.displayName(cid),
+        kind: ct.kind,
+        sqlTypeName: ct.sqlTypeName,
+      };
+    });
+    writer = new XlsxWriter(saveFilename, columns);
+    await writer.opened();
+
+    let offset = 0;
+    while (offset < filterRowCount) {
+      const limit = Math.min(BATCHSIZE, filterRowCount - offset);
+      const res = await appRtc.evalQuery(query, offset, limit);
+      if (res.rowData.length === 0) break; // data changed: don't loop forever
+      await writer.writeRows(
+        res.rowData.map((row) => schema.columns.map((cid) => row[cid]))
+      );
+      offset += res.rowData.length;
+      sendSafe(win, "export-progress", {
+        percentComplete: Math.min(offset / filterRowCount, 0.99),
+      });
+    }
+    const result = await writer.finish();
+    writer = null;
+    sendSafe(win, "export-progress", { percentComplete: 1 });
+    if (result.truncatedCells > 0 && !win.isDestroyed()) {
+      dialog.showMessageBox(win, {
+        type: "warning",
+        title: "Export",
+        message:
+          `${result.truncatedCells.toLocaleString("id-ID")} sel dipotong karena ` +
+          `melebihi 32.767 karakter (batas Excel).`,
+      });
+    }
+  } catch (rawErr) {
+    await writer?.abort();
+    exportFailed(win, "Error exporting Excel", rawErr);
+  }
 };

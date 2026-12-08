@@ -7,6 +7,7 @@ import { ViewState } from "../ViewState";
 import { StateRef } from "oneref";
 import { useState } from "react";
 import { getDefaultDialect } from "reltab";
+import { OPEN_SEARCH_EVENT } from "./SearchBar";
 
 export interface FooterProps {
   appState: AppState;
@@ -122,6 +123,17 @@ export const Footer: React.FunctionComponent<FooterProps> = (
         <div className="footer-filter-block">
           <a onClick={(event) => handleFilterButtonClicked(event)} tabIndex={0}>
             Filter
+          </a>
+          <a
+            className="footer-search-link"
+            title="Cari di seluruh tabel (Ctrl+F)"
+            tabIndex={0}
+            onClick={() => window.dispatchEvent(new Event(OPEN_SEARCH_EVENT))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") window.dispatchEvent(new Event(OPEN_SEARCH_EVENT));
+            }}
+          >
+            Cari
           </a>
           <span className="filter-summary"> {filterStr}</span>
         </div>

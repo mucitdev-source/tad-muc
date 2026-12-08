@@ -92,7 +92,7 @@ const userColumnSet = (props: DataGridProps): Set<string> =>
 /** focus or an open popup/dialog means keyboard shortcuts are not ours */
 const OVERLAY_SELECTOR =
   ".bp4-dialog, .bp4-popover2, .bp4-popover, .tad-column-filter-popup";
-const overlayActive = (target: EventTarget | null): boolean => {
+export const overlayActive = (target: EventTarget | null): boolean => {
   const inOverlay = (el: any) =>
     el != null && typeof el.closest === "function" && el.closest(OVERLAY_SELECTOR) != null;
   if (inOverlay(target) || inOverlay(document.activeElement)) return true;

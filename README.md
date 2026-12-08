@@ -111,6 +111,14 @@ Kedua baris harus menunjukkan `Enabled = True` dan `Action = Block`. Langkah ini
 - Hasil **Export** simpan hanya ke penyimpanan perusahaan (OneDrive/SharePoint Microsoft 365), bukan ke flashdisk atau folder pribadi. Jika Anda mengetik lokasi export secara manual, Tad akan meminta konfirmasi terlebih dahulu.
 - Jangan membuka berkas workspace `.tad` yang diterima dari pihak di luar MUC.
 
+**Fitur bantu analisis (mulai `0.14.0-muc.4`)**
+
+- **Cari (`Ctrl+F`)**: ketik nomor faktur, NPWP, atau nama di bar pencarian; hanya baris yang mengandung teks itu yang tampil (semua kolom atau satu kolom). Nominal boleh diketik `1.500.000`. **Jadikan filter** menyimpannya sebagai filter; `Esc` menutup pencarian.
+- **Filter beberapa nilai sekaligus**: pada baris filter dengan operator `=` atau `<>`, tekan `Enter` atau `;` setelah mengetik nilai untuk menambah nilai berikutnya di baris yang sama, atau tempel daftar dari Excel. Nilai dalam satu baris dibaca sebagai *salah satu dari*. Jika dua baris `=` untuk kolom yang sama digabung dengan **All Of (AND)**, Tad menawarkan tombol **Gabungkan** (tanpa itu hasilnya selalu kosong).
+- **Nominal berformat `1.234.567,89` atau `1,234,567.89`**: kolom seperti ini terbaca sebagai teks. Di panel **Columns**, ubah tipenya ke **NOMINAL (deteksi otomatis)** atau banner di atas tabel. Sebelum diterapkan, Tad menampilkan contoh hasil dan jumlah nilai yang tidak terbaca. `Rp`, `(1.000)`, dan minus di belakang ala SAP (`1.000-`) ikut terbaca.
+- **Count distinct**: di panel **Aggregation Functions**, pilih `count distinct` untuk menghitung jumlah nilai unik (mis. jumlah vendor per bulan). Nilai kosong tidak dihitung.
+- **Export ke Excel**: di dialog **Export**, pilih format **Excel (.xlsx)**. Data di atas 1.048.575 baris dibagi otomatis ke beberapa sheet. Kode berawalan nol dan NPWP 16 digit tetap utuh; teks yang diawali `=` tidak pernah menjadi rumus.
+
 ### Langkah 8 – Uji keamanan singkat (disarankan)
 
 Uji ini membuktikan bahwa perlindungan terhadap berkas data berbahaya berfungsi di komputer Anda. **Lakukan di laptop uji, bukan laptop yang berisi data klien.**

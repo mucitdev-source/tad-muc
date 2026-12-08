@@ -59,10 +59,12 @@ const AGG_FNS = new Set([
   "uniq",
   "null",
   "nullstr",
+  "countDistinct",
 ]);
 const BIN_VAL_OPS = new Set(["+", "-", "*", "/"]);
 const UNARY_VAL_OPS = new Set(["round", "floor", "ceil"]);
 const WINDOW_FNS = new Set(["row_number"]);
+const NUMBER_STYLES = new Set(["id", "en"]);
 const BIN_REL_OPS = new Set([
   "EQ",
   "NEQ",
@@ -175,9 +177,17 @@ const checkValExp = (
   switch (v.expType) {
     case "ConstVal":
       if (allowInList && Array.isArray(v.val)) {
-        v.val.forEach((e: any, i: number) =>
-          checkString(e, `${path}.val[${i}]`)
-        );
+        // MUC: text values, or numbers for several "=" values on a numeric
+        // column; never null, booleans, objects or nested lists
+        v.val.forEach((e: any, i: number) => {
+          if (
+            typeof e !== "string" &&
+            typeof e !== "bigint" &&
+            !(typeof e === "number" && Number.isFinite(e))
+          ) {
+            fail(`${path}.val[${i}]`, "list value must be a string or a finite number");
+          }
+        });
       } else {
         checkScalar(v.val, path + ".val");
       }
@@ -211,6 +221,10 @@ const checkValExp = (
       break;
     case "AsString":
       checkValExp(v.valExp, path + ".valExp", depth + 1);
+      break;
+    case "ParseNumberExp":
+      checkEnum(v.style, NUMBER_STYLES, path + ".style");
+      checkValExp(v.subExp, path + ".subExp", depth + 1);
       break;
     default:
       fail(path, `unknown expression type ${JSON.stringify(v.expType)}`);

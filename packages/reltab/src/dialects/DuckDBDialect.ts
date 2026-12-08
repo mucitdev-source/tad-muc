@@ -198,6 +198,24 @@ export class DuckDBDialectClass extends BaseSQLDialect {
     return "'" + s.replace(/'/g, "''") + "'";
   }
 
+  /**
+   * MUC: a text amount as a number. style "id": 1.234.567,89 (dot thousands,
+   * comma decimal); "en": 1,234,567.89. Also reads "Rp"/"IDR", spaces,
+   * -1.000, accounting (1.000) and SAP's trailing minus 1.000-. Anything else
+   * becomes NULL. Fixed template: the only inputs are the column SQL and a
+   * whitelisted style. regexp_matches (not ~, which is a full match with a
+   * surprising precedence next to OR).
+   */
+  parseNumberSql(subExpStr: string, style: "id" | "en"): string {
+    const [thou, dec] = style === "id" ? [".", ","] : [",", "."];
+    const s = `regexp_replace(trim(CAST(${subExpStr} AS VARCHAR)), '^(Rp|IDR)\\s*', '', 'i')`;
+    return (
+      `(CASE WHEN regexp_matches(${s}, '^\\(.*\\)$|-$') THEN -1 ELSE 1 END * ` +
+      `TRY_CAST(replace(replace(regexp_replace(${s}, '[()\\s]|-$', '', 'g'), ` +
+      `'${thou}', ''), '${dec}', '.') AS DOUBLE))`
+    );
+  }
+
   static getInstance(): DuckDBDialectClass {
     if (!DuckDBDialectClass.instance) {
       DuckDBDialectClass.instance = new DuckDBDialectClass();

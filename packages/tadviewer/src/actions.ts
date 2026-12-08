@@ -21,6 +21,7 @@ import {
 } from "reltab";
 import * as util from "./util";
 import { subExpColumn } from "./columnFilter";
+import { buildSearchFilter } from "./searchFilter";
 import { QueryView } from "./QueryView";
 import {
   applyColumnTypes,
@@ -750,3 +751,44 @@ export const ensureDistinctColVals = (colId: string, stateRef: StateRef<AppState
   });
 };
 */
+
+/**
+ * MUC: Ctrl+F search over `columnId` (null: every column shown). The search
+ * filters the view like a filter row but is kept apart from filterExp.
+ */
+export const setSearch = (
+  text: string,
+  columnId: string | null,
+  stateRef: StateRef<AppState>
+) => {
+  update(stateRef, (s: AppState): AppState => {
+    const vs = s.viewState;
+    if (vs == null || vs.baseSchema == null) return s;
+    const vp = vs.viewParams;
+    const cols = columnId != null ? [columnId] : vp.displayColumns;
+    const searchExp = buildSearchFilter(vs.baseSchema, cols, text);
+    if (searchExp === null && vp.searchExp === null) {
+      return vp.searchText === text
+        ? s
+        : (s.setIn(["viewState", "viewParams", "searchText"], text) as AppState);
+    }
+    return vpUpdate(
+      (p) => p.set("searchExp", searchExp).set("searchText", text) as ViewParams
+    )(s);
+  });
+};
+
+/** MUC: turn the current search into a regular (saved) filter condition */
+export const searchToFilter = (stateRef: StateRef<AppState>) => {
+  update(
+    stateRef,
+    vpUpdate((vp) =>
+      vp.searchExp == null
+        ? vp
+        : (vp
+            .set("filterExp", vp.effectiveFilterExp())
+            .set("searchExp", null)
+            .set("searchText", "") as ViewParams)
+    )
+  );
+};

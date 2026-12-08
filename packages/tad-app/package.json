@@ -1,6 +1,6 @@
 {
   "name": "tad",
-  "version": "0.14.0-muc.3",
+  "version": "0.14.0-muc.4",
   "homepage": "https://github.com/mucitdev-source/tad-muc",
   "description": "Tad tabular data viewer - security-hardened internal build for PT Multi Utama Consultindo (not an official Tad release)",
   "main": "dist/main.bundle.js",
@@ -69,6 +69,7 @@
     "@types/react-select": "^5.0.0",
     "@types/slickgrid": "^2.1.31",
     "@types/yauzl": "3.4.0",
+    "@types/yazl": "3.3.1",
     "ajv": "^6.9.1",
     "css-loader": "^6.5.1",
     "duplicate-package-checker-webpack-plugin": "^3.0.0",
@@ -92,7 +93,8 @@
     "webpack": "^5.65.0",
     "webpack-cli": "^4.9.1",
     "webpack-node-externals": "^3.0.0",
-    "yauzl": "3.4.0"
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1"
   },
   "build": {
     "appId": "net.mucsystem.tad",

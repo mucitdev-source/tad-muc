@@ -60,6 +60,20 @@ export const cast = (
     ? { expType: "CastExp", subExp, asType, safe: true }
     : { expType: "CastExp", subExp, asType };
 
+export type NumberStyle = "id" | "en";
+
+/** MUC: a text amount ("1.234.567,89" / "1,234,567.89") as a DOUBLE */
+interface ParseNumberExp {
+  expType: "ParseNumberExp";
+  subExp: ValExp;
+  style: NumberStyle;
+}
+
+export const parseNumberExp = (
+  subExp: ValExp,
+  style: NumberStyle
+): ParseNumberExp => ({ expType: "ParseNumberExp", subExp, style });
+
 export type BinValOp = "+" | "-" | "*" | "/";
 
 // A binary operator value expression (can appear in a SQL select):
@@ -129,7 +143,8 @@ export type ValExp =
   | WindowExp
   | BinValExp
   | UnaryValExp
-  | CastExp;
+  | CastExp
+  | ParseNumberExp;
 
 // A text cast operator applied to a ValExp:
 interface AsString {
@@ -215,6 +230,15 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
       ret = `${vexp.safe && dialect.tryCastSupported ? "TRY_CAST" : "CAST"}(${valExpToSqlStr(dialect, vexp.subExp)} AS ${
         vexp.asType.sqlTypeName
       })`;
+      break;
+    case "ParseNumberExp":
+      if (!dialect.parseNumberSql) {
+        throw new Error(`amount conversion not supported for ${dialect.dialectName}`);
+      }
+      if (vexp.style !== "id" && vexp.style !== "en") {
+        throw new Error(`unknown number style ${JSON.stringify(vexp.style)}`);
+      }
+      ret = dialect.parseNumberSql(valExpToSqlStr(dialect, vexp.subExp), vexp.style);
       break;
     default:
       const invalid: never = vexp;
