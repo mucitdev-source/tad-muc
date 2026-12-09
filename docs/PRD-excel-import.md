@@ -161,6 +161,7 @@ Gabungkan `ColumnTypeStats` untuk setiap kolom output across seluruh sheet yang 
 1. Jika `totalNonNull === 0` → `VARCHAR`.
 2. Jika `textCount > 0` atau `leadingZeroCount > 0` → `VARCHAR` (jaminan zero data loss, tidak ada angka/teks/error yang terbuang).
 3. Hitung berapa kategori berbeda yang bernilai `> 0` di antara `{ numeric (int+float), temporal (date+timestamp), bool }`:
+   - Pengecualian: ada tanggal, dan **semua** angkanya bilangan bulat serial tanggal 1950–2100 (sistem 1900, mis. `45657` di sheet berformat General) → **`DATE`**/**`TIMESTAMP`**; serial itu dikonversi ke tanggal saat merge.
    - Jika `> 1` kategori aktif (konflik tipe, mis. sheet A angka dan sheet B boolean/tanggal) → **`VARCHAR`**.
 4. Jika hanya kategori **numerik**:
    - Semua `intCount` dan tidak ada `floatCount` (serta semua nilai min/max masuk rentang `BIGINT` 64-bit) → **`BIGINT`**.

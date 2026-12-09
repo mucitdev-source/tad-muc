@@ -216,6 +216,22 @@ export class DuckDBDialectClass extends BaseSQLDialect {
     );
   }
 
+  /**
+   * MUC: an Excel serial day number stored as text or number (45657 =
+   * 2024-12-31, 1900 date system, 45657.5 = noon) as DATE / TIMESTAMP;
+   * anything else NULL. Serials below 61 (Excel's 1900 leap-year bug) and
+   * 8-digit values (20240131) are not read. Fixed template like parseNumberSql.
+   */
+  excelSerialSql(subExpStr: string, asType: "DATE" | "TIMESTAMP"): string {
+    const s = `trim(CAST(${subExpStr} AS VARCHAR))`;
+    const n = `TRY_CAST(${s} AS DOUBLE)`;
+    const v =
+      asType === "DATE"
+        ? `DATE '1899-12-30' + CAST(floor(${n}) AS INTEGER)`
+        : `TIMESTAMP '1899-12-30 00:00:00' + to_microseconds(CAST(round(${n} * 86400000000) AS BIGINT))`;
+    return `(CASE WHEN regexp_full_match(${s}, '[0-9]{2,5}(\\.[0-9]+)?') AND ${n} >= 61 THEN ${v} END)`;
+  }
+
   static getInstance(): DuckDBDialectClass {
     if (!DuckDBDialectClass.instance) {
       DuckDBDialectClass.instance = new DuckDBDialectClass();

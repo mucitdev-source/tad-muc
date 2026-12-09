@@ -584,7 +584,16 @@ export const runImport = async (
     emit(true, "merge", "Menggabungkan ke .parquet");
     const select = plan.outputColumns.map((c) => {
       const t = colTypes.get(c)!.type;
-      return t === "VARCHAR" ? qcol(c) : `CAST(${qcol(c)} AS ${t}) AS ${qcol(c)}`;
+      if (t === "VARCHAR") return qcol(c);
+      if ((t === "DATE" || t === "TIMESTAMP") && statsByCol.get(c)!.intCount > 0) {
+        // plain serials (1900 system, see resolveType) next to ISO dates
+        return (
+          `CAST(CASE WHEN regexp_full_match(${qcol(c)}, '[0-9]+') ` +
+          `THEN DATE '1899-12-30' + CAST(${qcol(c)} AS INTEGER) ` +
+          `ELSE CAST(${qcol(c)} AS ${t}) END AS ${t}) AS ${qcol(c)}`
+        );
+      }
+      return `CAST(${qcol(c)} AS ${t}) AS ${qcol(c)}`;
     });
     if (options.addSourceColumns) {
       select.push(qcol(SOURCE_FILE_COL), qcol(SOURCE_SHEET_COL), qcol(SOURCE_ROW_COL));

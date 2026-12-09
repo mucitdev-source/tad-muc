@@ -226,11 +226,16 @@ export const valExpToSqlStr = (dialect: SQLDialect, vexp: ValExp): string => {
     case "UnaryValExp":
       ret = vexp.toSqlStr(dialect);
       break;
-    case "CastExp":
-      ret = `${vexp.safe && dialect.tryCastSupported ? "TRY_CAST" : "CAST"}(${valExpToSqlStr(dialect, vexp.subExp)} AS ${
-        vexp.asType.sqlTypeName
-      })`;
+    case "CastExp": {
+      const sub = valExpToSqlStr(dialect, vexp.subExp);
+      const t = vexp.asType.sqlTypeName;
+      ret = `${vexp.safe && dialect.tryCastSupported ? "TRY_CAST" : "CAST"}(${sub} AS ${t})`;
+      // MUC: a safe cast to a date also reads Excel serials (45657), which TRY_CAST makes NULL
+      if (vexp.safe && dialect.excelSerialSql && (t === "DATE" || t === "TIMESTAMP")) {
+        ret = `COALESCE(${ret}, ${dialect.excelSerialSql(sub, t)})`;
+      }
       break;
+    }
     case "ParseNumberExp":
       if (!dialect.parseNumberSql) {
         throw new Error(`amount conversion not supported for ${dialect.dialectName}`);

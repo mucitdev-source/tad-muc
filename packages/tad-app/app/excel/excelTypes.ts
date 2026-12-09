@@ -31,6 +31,8 @@ export interface ColumnTypeStats {
   leadingZeroCount: number;
   // Excel error values (#N/A, #DIV/0!, ...); also counted in textCount
   errorCount: number;
+  // ints (1900 date system) that read as a date serial 1950..2100; also in intCount
+  serialDateCount: number;
 }
 
 export type OutputType =

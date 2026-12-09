@@ -356,6 +356,26 @@ const main = async () => {
     check("TIME and DATETIME values read", rW[0].jam != null && rW[0].waktu != null,
       JSON.stringify([rW[0].jam, rW[0].waktu]));
 
+    // Excel serial day numbers (text or number) -> DATE / DATETIME
+    await driver.runSqlQuery(`
+      CREATE TABLE t_serial AS SELECT * FROM (VALUES
+        (1, '45657', 45657, '45657.5'), (2, '2025-01-01', 45658, '2025-01-01 08:00:00'),
+        (3, '20240131', 60, 'bukan'), (4, 'abc', NULL, NULL)
+      ) v(id, tgl_teks, tgl_angka, waktu)`);
+    const rawS = R.tableQuery("t_serial");
+    const schemaS = await dsc.getSchema(rawS);
+    const qS = R.deserializeQueryReq(JSON.stringify({ query: CT.applyColumnTypes(rawS, schemaS.columns.slice(), schemaS,
+      { tgl_teks: "DATE", tgl_angka: "DATE", waktu: "DATETIME" }) })).query;
+    const rS = (await dsc.evalQuery(qS.sort([["id", true]]))).rowData;
+    const ds = (v) => (v instanceof Date ? v.toISOString().slice(0, 19) : v);
+    check("DATE / DATETIME read Excel serials (text and number), ISO dates still read",
+      JSON.stringify(rS.map((r) => [ds(r.tgl_teks), ds(r.tgl_angka), ds(r.waktu)])) === JSON.stringify([
+        ["2024-12-31T00:00:00", "2024-12-31T00:00:00", "2024-12-31T12:00:00"],
+        ["2025-01-01T00:00:00", "2025-01-01T00:00:00", "2025-01-01T08:00:00"],
+        [null, null, null],
+        [null, null, null],
+      ]), JSON.stringify(rS.map((r) => [ds(r.tgl_teks), ds(r.tgl_angka), ds(r.waktu)])));
+
     const q = CT.applyColumnTypes(raw, qcols, rawSchema, types);
     // goes through the same serialize -> validate -> deserialize path as IPC
     const q2 = R.deserializeQueryReq(JSON.stringify({ query: q })).query;

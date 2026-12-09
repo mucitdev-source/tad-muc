@@ -1065,7 +1065,7 @@ const importOneSheet = async (
               parts[j] = CSV_NULL_TOKEN;
             } else {
               parts[j] = csvQuote(v);
-              addToStats(stats[cols[j].output], kinds[ci] ?? "text", v);
+              addToStats(stats[cols[j].output], kinds[ci] ?? "text", v, date1904);
             }
           }
           emitLine(parts.join(",") + sourceTail(rowNum));

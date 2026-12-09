@@ -101,6 +101,14 @@ const section1 = async () => {
     rt({ totalNonNull: 2, intCount: 1, textCount: 1, errorCount: 1 }) === "VARCHAR" &&
     rt({ totalNonNull: 1, textCount: 1, leadingZeroCount: 1 }) === "VARCHAR" &&
     rt({ totalNonNull: 2, intCount: 1, dateCount: 1 }) === "VARCHAR" && rt({}) === "VARCHAR");
+  check("type rules: dates + plain date serials -> DATE; + other ints / floats -> VARCHAR",
+    rt({ totalNonNull: 2, intCount: 1, serialDateCount: 1, dateCount: 1 }) === "DATE" &&
+    rt({ totalNonNull: 3, intCount: 2, serialDateCount: 1, dateCount: 1 }) === "VARCHAR" &&
+    rt({ totalNonNull: 3, intCount: 1, serialDateCount: 1, floatCount: 1, dateCount: 1 }) === "VARCHAR" &&
+    rt({ totalNonNull: 2, intCount: 2, serialDateCount: 2 }) === "BIGINT");
+  const sd = SH.emptyStats();
+  SH.addToStats(sd, "int", "45657"); SH.addToStats(sd, "int", "1000"); SH.addToStats(sd, "int", "45657", true);
+  check("serial-like ints counted only in the 1950..2100 range, 1900 system", sd.intCount === 3 && sd.serialDateCount === 1, sd);
   const names = SH.normalizeHeaderNames([" Akun ", null, "akun", "_source_file", "Dokumen\nRef"], 6, true);
   check("header names: trim, Column_N, case-insensitive duplicates, audit names kept free",
     JSON.stringify(names) === JSON.stringify(["Akun", "Column_2", "akun_2", "_source_file_2", "Dokumen Ref", "Column_6"]),
@@ -355,6 +363,19 @@ const section2 = async () => {
   check("date + time -> TIMESTAMP", r5.types.Waktu === "TIMESTAMP" &&
     mac.Waktu.toISOString() === "2024-01-31T18:00:00.000Z" && win.Waktu.toISOString() === "2024-01-31T12:00:00.000Z",
     [r5.types.Waktu, String(mac.Waktu)]);
+
+  // dates formatted in one sheet, plain serial numbers (General format) in another
+  writeXlsx(fx("tgl_mix.xlsx"), {
+    sheets: [
+      { name: "Fmt", rows: [["Posting Date", "Amount"], [{ date: 45657 }, 10]] },
+      { name: "Raw", rows: [["Posting Date", "Amount"], [45658, 20], [45322, 30]] },
+    ],
+  });
+  const r5b = await importFiles([fx("tgl_mix.xlsx")]);
+  check("date column with plain serials in one sheet -> DATE, serials converted",
+    r5b.types["Posting Date"] === "DATE" &&
+    r5b.rows.map((r) => dateStr(r["Posting Date"])).sort().join() === "2024-01-31,2024-12-31,2025-01-01" &&
+    r5b.types.Amount === "BIGINT", [r5b.types, r5b.rows.map((r) => r["Posting Date"])]);
 
   // NULL vs "" and line breaks / quotes / commas survive the CSV round trip
   writeXlsx(fx("text.xlsx"), {

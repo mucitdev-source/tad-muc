@@ -257,21 +257,33 @@ export const emptyStats = (): StatsWithEmpty => ({
   boolCount: 0,
   leadingZeroCount: 0,
   errorCount: 0,
+  serialDateCount: 0,
   emptyTextCount: 0,
 });
 
 const LEADING_ZERO_RE = /^0\d+$/;
 
+// 1950-01-01 .. 2100-12-31 as 1900-system serials: a plain number here in a
+// date column is a date typed without a date format (e.g. one sheet of many)
+export const SERIAL_DATE_MIN = 18264;
+export const SERIAL_DATE_MAX = 73415;
+
 export const addToStats = (
   st: StatsWithEmpty,
   kind: CellKind,
-  value: string
+  value: string,
+  date1904 = false
 ): void => {
   st.totalNonNull++;
   switch (kind) {
-    case "int":
+    case "int": {
       st.intCount++;
+      const n = Number(value);
+      if (!date1904 && n >= SERIAL_DATE_MIN && n <= SERIAL_DATE_MAX) {
+        st.serialDateCount++;
+      }
       break;
+    }
     case "float":
       st.floatCount++;
       break;
@@ -311,6 +323,7 @@ export const mergeStats = (
   into.boolCount += other.boolCount;
   into.leadingZeroCount += other.leadingZeroCount;
   into.errorCount += other.errorCount;
+  into.serialDateCount += other.serialDateCount ?? 0;
   into.emptyTextCount = (into.emptyTextCount ?? 0) + (other.emptyTextCount ?? 0);
   return into;
 };
@@ -347,6 +360,17 @@ export const resolveType = (st: StatsWithEmpty): TypeResolution => {
   }
   if (reasons.length > 0) {
     return { type: "VARCHAR", reasons };
+  }
+  // dates in some sheets, the same dates as plain serial numbers in others:
+  // DATE, the serials are converted when the sheets are merged
+  if (
+    temporal > 0 &&
+    st.boolCount === 0 &&
+    st.floatCount === 0 &&
+    st.intCount > 0 &&
+    st.intCount === (st.serialDateCount ?? 0)
+  ) {
+    return { type: st.timestampCount > 0 ? "TIMESTAMP" : "DATE", reasons: [] };
   }
   const cats = [numeric, temporal, st.boolCount].filter((n) => n > 0).length;
   if (cats > 1) {

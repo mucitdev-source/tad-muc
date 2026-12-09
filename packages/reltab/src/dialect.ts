@@ -20,6 +20,8 @@ export interface SQLDialect {
   readonly tryCastSupported?: boolean;
   /** SQL for ParseNumberExp (text amount -> number); only DuckDB has it */
   parseNumberSql?(subExpStr: string, style: "id" | "en"): string;
+  /** SQL reading an Excel serial day number (45657) as DATE / TIMESTAMP, else NULL */
+  excelSerialSql?(subExpStr: string, asType: "DATE" | "TIMESTAMP"): string;
   ppAggNull(aggStr: string, subExpStr: string, expType: ColumnType): string;
 
   queryToSql(
