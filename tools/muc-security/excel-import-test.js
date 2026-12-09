@@ -109,6 +109,12 @@ const section1 = async () => {
   const sd = SH.emptyStats();
   SH.addToStats(sd, "int", "45657"); SH.addToStats(sd, "int", "1000"); SH.addToStats(sd, "int", "45657", true);
   check("serial-like ints counted only in the 1950..2100 range, 1900 system", sd.intCount === 3 && sd.serialDateCount === 1, sd);
+  const docNo = SH.resolveType(st({ totalNonNull: 4, intCount: 3, serialDateCount: 3, dateCount: 1 }));
+  check("type rules: a few dates among many serial-like numbers -> VARCHAR with the reason",
+    docNo.type === "VARCHAR" && /serial tanggal \(3x\).*berformat \(1x\)/.test(docNo.reasons.join()) &&
+    rt({ totalNonNull: 3, intCount: 2, serialDateCount: 2, dateCount: 1 }) === "DATE", docNo);
+  const s1904 = SH.sampleStatsFor([["Tgl"], ["45657"]], [[null], ["int"]], 1, 1, true);
+  check("sample stats of a 1904 workbook do not count serials", s1904[0].intCount === 1 && s1904[0].serialDateCount === 0, s1904);
   const names = SH.normalizeHeaderNames([" Akun ", null, "akun", "_source_file", "Dokumen\nRef"], 6, true);
   check("header names: trim, Column_N, case-insensitive duplicates, audit names kept free",
     JSON.stringify(names) === JSON.stringify(["Akun", "Column_2", "akun_2", "_source_file_2", "Dokumen Ref", "Column_6"]),
@@ -376,6 +382,21 @@ const section2 = async () => {
     r5b.types["Posting Date"] === "DATE" &&
     r5b.rows.map((r) => dateStr(r["Posting Date"])).sort().join() === "2024-01-31,2024-12-31,2025-01-01" &&
     r5b.types.Amount === "BIGINT", [r5b.types, r5b.rows.map((r) => r["Posting Date"])]);
+
+  // document numbers with one formatted date: stays text, numbers unchanged, reason in the audit
+  writeXlsx(fx("nodok.xlsx"), { sheets: [{ name: "S", rows: [["No Dokumen"], [30001], [30002], [45001], [{ date: 45657 }]] }] });
+  const r5c = await importFiles([fx("nodok.xlsx")]);
+  const auditNo = r5c.summary.columns.find((c) => c.name === "No Dokumen");
+  check("document numbers + one date -> VARCHAR, numbers not turned into dates, reason in the audit",
+    r5c.types["No Dokumen"] === "VARCHAR" && r5c.rows.map((r) => r["No Dokumen"]).join() === "30001,30002,45001,2024-12-31" &&
+    /serial tanggal/.test(auditNo.reasons.join()), [r5c.types, r5c.rows.map((r) => r["No Dokumen"]), auditNo]);
+
+  // 1904 workbook: the preview predicts the type the import produces
+  writeXlsx(fx("mac_mix.xlsx"), { date1904: true, sheets: [{ name: "S", rows: [["Tgl"], [{ date: 43860 }], [45657]] }] });
+  const r5d = await importFiles([fx("mac_mix.xlsx")]);
+  const predicted = r5d.schema.columns.find((c) => c.displayName === "Tgl").predictedType;
+  check("1904 workbook: preview type = import type", predicted === r5d.types.Tgl && predicted === "VARCHAR",
+    [predicted, r5d.types.Tgl]);
 
   // NULL vs "" and line breaks / quotes / commas survive the CSV round trip
   writeXlsx(fx("text.xlsx"), {

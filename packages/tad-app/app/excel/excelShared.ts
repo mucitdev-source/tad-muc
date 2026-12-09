@@ -370,7 +370,17 @@ export const resolveType = (st: StatsWithEmpty): TypeResolution => {
     st.intCount > 0 &&
     st.intCount === (st.serialDateCount ?? 0)
   ) {
-    return { type: st.timestampCount > 0 ? "TIMESTAMP" : "DATE", reasons: [] };
+    // at least 1/3 real dates: a few dates among many 5-digit numbers
+    // (e.g. document numbers) is a number column, kept as text
+    if (st.intCount <= 2 * temporal) {
+      return { type: st.timestampCount > 0 ? "TIMESTAMP" : "DATE", reasons: [] };
+    }
+    return {
+      type: "VARCHAR",
+      reasons: [
+        `angka mirip serial tanggal (${st.intCount}x) jauh lebih banyak dari tanggal berformat (${temporal}x)`,
+      ],
+    };
   }
   const cats = [numeric, temporal, st.boolCount].filter((n) => n > 0).length;
   if (cats > 1) {
@@ -666,7 +676,8 @@ export const sampleStatsFor = (
   rows: CellValue[][],
   kinds: (CellKind | null)[][],
   headerRow: number,
-  width: number
+  width: number,
+  date1904 = false
 ): StatsWithEmpty[] => {
   const stats: StatsWithEmpty[] = [];
   for (let c = 0; c < width; c++) stats.push(emptyStats());
@@ -676,7 +687,7 @@ export const sampleStatsFor = (
     for (let c = 0; c < width; c++) {
       const v = row[c];
       if (v == null) continue;
-      addToStats(stats[c], (krow[c] ?? "text") as CellKind, v);
+      addToStats(stats[c], (krow[c] ?? "text") as CellKind, v, date1904);
     }
   }
   return stats;

@@ -324,7 +324,7 @@ export const sheetInputs = (
     const names = normalizeHeaderNames(sh.rows[headerRow - 1] || [], width, options.addSourceColumns);
     const fileLabel = labels.get(file.fileId) || file.name;
     const label = `${fileLabel} / ${sel.sheetName}`;
-    inputs.push({ label, names, sampleStats: sampleStatsFor(sh.rows, sh.kinds, headerRow, width) });
+    inputs.push({ label, names, sampleStats: sampleStatsFor(sh.rows, sh.kinds, headerRow, width, sh.date1904) });
     metas.push({
       selection: { ...sel, headerRow },
       file,

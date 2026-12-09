@@ -891,6 +891,7 @@ export const scanWorkbook = async (
         rows: outRows,
         kinds: outKinds,
         truncated,
+        date1904: wb.date1904,
       };
     });
   } finally {

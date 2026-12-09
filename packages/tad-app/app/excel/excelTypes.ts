@@ -86,7 +86,8 @@ export interface SheetScan {
   /** kind of each cell in rows (same shape), for type prediction */
   kinds: (CellKind | null)[][];
   /** true when the sheet has more rows than `rows` holds */
-  truncated: boolean;
+  truncated: boolean;  /** workbook uses the 1904 date system (Mac) */
+  date1904: boolean;
 }
 
 export interface WorkbookScan {

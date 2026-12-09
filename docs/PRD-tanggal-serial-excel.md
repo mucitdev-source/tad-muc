@@ -44,7 +44,7 @@ Ada dua masalah yang terlihat oleh pengguna:
 
 **Tidak termasuk (nilai tetap kosong/`VARCHAR` seperti sebelumnya):**
 - Teks tanggal lokal `dd/mm/yyyy`, `dd.mm.yyyy`, dan `20240131` (`yyyymmdd`).
-- Serial < 61, karena bug tahun kabisat 1900 di Excel. Saat import, serial di luar 1950–2100 tidak ikut aturan baru.
+- Serial di luar 1950–2100 (`18264`–`73415`), baik saat import maupun saat mengubah tipe di viewer. Angka seperti `2024` (tahun) atau `61` tetap kosong/`VARCHAR`.
 - Workbook sistem tanggal 1904 (Mac) dalam aturan import baru. Sel berformat tanggal di workbook 1904 tetap terbaca seperti sebelumnya.
 - Serial pecahan (tanggal + jam) tanpa format, dalam aturan import.
 
@@ -56,7 +56,13 @@ Ada dua masalah yang terlihat oleh pengguna:
 
 Tambahan aturan pada `resolveType` (sebelum pemeriksaan konflik kategori, PRD excel-import 4.3 langkah 3):
 
-> Jika kolom berisi tanggal (`dateCount + timestampCount > 0`), tidak ada boolean, tidak ada angka desimal, dan **semua** bilangan bulatnya adalah serial tanggal (`intCount === serialDateCount`) → **`DATE`**, atau **`TIMESTAMP`** bila ada nilai bertimestamp.
+> Jika kolom berisi tanggal (`dateCount + timestampCount > 0`), tidak ada boolean, tidak ada angka desimal, **semua** bilangan bulatnya adalah serial tanggal (`intCount === serialDateCount`), dan **minimal 1/3** sel tanggal/serialnya adalah tanggal berformat (`intCount <= 2 × (dateCount + timestampCount)`) → **`DATE`**, atau **`TIMESTAMP`** bila ada nilai bertimestamp.
+>
+> Bila tanggal berformat kurang dari 1/3 (mis. kolom nomor dokumen `30001`, `45001` dengan satu sel bertanggal), kolom tetap **`VARCHAR`** dengan alasan *"angka mirip serial tanggal (Nx) jauh lebih banyak dari tanggal berformat (Mx)"* di pratinjau pemetaan kolom dan di Ringkasan Import (kolom Alasan). Nilainya tidak berubah. Bila kolom itu memang tanggal, ubah tipenya ke `DATE` di viewer (4.2).
+>
+> Ambang 1/3: data nyata di bagian 1 (4 dari 6 sheet berformat) dan fixture uji 5 (1 tanggal berformat : 2 serial) tetap `DATE`, sedangkan kolom yang sebagian besar angka dengan satu-dua tanggal tidak berubah diam-diam.
+
+Workbook sistem 1904 tidak menghitung serial, baik di pratinjau (`sampleStatsFor`, lewat `SheetScan.date1904`) maupun saat import, sehingga tipe di pratinjau sama dengan hasil import.
 
 Saat penggabungan, kolom `DATE`/`TIMESTAMP` yang punya bilangan bulat dikonversi dengan:
 
@@ -71,9 +77,10 @@ Kolom tetap `VARCHAR` bila di antara tanggalnya ada angka lain (mis. `1000`), an
 | Berkas | Perubahan |
 |---|---|
 | `packages/tad-app/app/excel/excelTypes.ts` | field `serialDateCount` |
-| `packages/tad-app/app/excel/excelShared.ts` | `SERIAL_DATE_MIN/MAX`, `addToStats(..., date1904)`, `mergeStats`, aturan baru di `resolveType` |
-| `packages/tad-app/app/excel/xlsxStreamReader.ts` | `date1904` workbook diteruskan ke `addToStats` |
-| `packages/tad-app/app/excel/excelImportOrchestrator.ts` | ekspresi konversi serial saat merge |
+| `packages/tad-app/app/excel/excelTypes.ts` | field `SheetScan.date1904` |
+| `packages/tad-app/app/excel/excelShared.ts` | `SERIAL_DATE_MIN/MAX`, `addToStats(..., date1904)`, `sampleStatsFor(..., date1904)`, `mergeStats`, aturan baru di `resolveType` (ambang 1/3) |
+| `packages/tad-app/app/excel/xlsxStreamReader.ts` | `date1904` workbook diteruskan ke `addToStats` dan disimpan di `SheetScan` |
+| `packages/tad-app/app/excel/excelImportOrchestrator.ts` | ekspresi konversi serial saat merge; `date1904` diteruskan ke `sampleStatsFor` |
 | `docs/PRD-excel-import.md` | pengecualian ditambahkan di aturan 4.3 |
 
 ### 4.2 Ubah tipe kolom di viewer (`DATE` / `DATETIME`)
@@ -86,7 +93,7 @@ COALESCE(TRY_CAST(x AS DATE), <excelSerialSql(x, 'DATE')>)
 
 `DuckDBDialect.excelSerialSql` adalah templat SQL tetap. Inputnya hanya SQL kolom dan nama tipe yang sudah divalidasi:
 - nilai di-`trim` dan dibaca sebagai teks;
-- dikonversi hanya bila cocok dengan `[0-9]{2,5}(\.[0-9]+)?` dan nilainya ≥ 61;
+- dikonversi hanya bila cocok dengan `[0-9]{5}(\.[0-9]+)?` dan nilainya di rentang serial import, `18264` ≤ n < `73416` (1950-01-01 s.d. 2100-12-31). Teks `'2024'`, angka `2024`, `61`, atau `100000` menjadi `NULL` dan dihitung sebagai gagal di pratinjau konversi (H47);
 - `DATE` = `DATE '1899-12-30' + floor(serial)`;
 - `TIMESTAMP` = `TIMESTAMP '1899-12-30 00:00:00' + serial × 86.400.000.000 µs` (dibulatkan).
 
@@ -101,7 +108,7 @@ Tidak ada node AST baru dan tidak ada field baru di query yang diserialisasi, ja
 ## 5. Keamanan
 
 - Tidak ada input pengguna baru yang masuk ke teks SQL. Nama kolom tetap lewat `quoteCol`, dan nama tipe tetap dari whitelist `COLUMN_TYPE_CHOICES`.
-- Aturan *zero data loss* tetap berlaku. Konversi serial → tanggal hanya diterapkan bila **semua** angka di kolom lolos rentang serial, dan konversinya bisa dibalik (tanggal ↔ serial).
+- Aturan *zero data loss* tetap berlaku. Konversi serial → tanggal hanya diterapkan bila **semua** angka di kolom lolos rentang serial dan minimal 1/3 selnya tanggal berformat, dan konversinya bisa dibalik (tanggal ↔ serial).
 - Dicatat sebagai **H48** di `MUC-HARDENING.md`.
 
 ## 6. Pengujian & Kriteria Penerimaan
@@ -112,10 +119,15 @@ Tidak ada node AST baru dan tidak ada field baru di query yang diserialisasi, ja
 | 2 | `resolveType`: tanggal + serial + angka lain / desimal | `VARCHAR` | `excel-import-test.js` (unit) |
 | 3 | `resolveType`: hanya bilangan bulat (tanpa tanggal) | tetap `BIGINT` | `excel-import-test.js` (unit) |
 | 4 | `addToStats`: `45657` dihitung, `1000` tidak, workbook 1904 tidak | `serialDateCount = 1` | `excel-import-test.js` (unit) |
+| 4a | `resolveType`: 1 tanggal + 3 serial (di bawah 1/3) | `VARCHAR` + alasan | `excel-import-test.js` (unit) |
+| 4b | `sampleStatsFor` workbook 1904 | `serialDateCount = 0` | `excel-import-test.js` (unit) |
 | 5 | Import 1 workbook: sheet `Fmt` (tanggal berformat) + sheet `Raw` (serial General) | `Posting Date` = `DATE`, nilai `2024-12-31`, `2025-01-01`, `2024-01-31`; `Amount` tetap `BIGINT` | `excel-import-test.js` (end-to-end) |
+| 5a | Import kolom nomor dokumen `30001`, `30002`, `45001` + 1 sel bertanggal | `VARCHAR`, nilai tidak berubah, alasan tercatat di Ringkasan Import | `excel-import-test.js` (end-to-end) |
+| 5b | Import workbook 1904: tanggal berformat + angka `45657` | tipe pratinjau = tipe hasil import (`VARCHAR`) | `excel-import-test.js` (end-to-end) |
 | 6 | Viewer: teks `'45657'`, angka `45657`, `'45657.5'` → `DATE`/`DATETIME` | `2024-12-31`, `2024-12-31`, `2024-12-31 12:00` | `excel-like-test.js` |
 | 7 | Viewer: `'2025-01-01'` dan `'2025-01-01 08:00:00'` | tetap terbaca | `excel-like-test.js` |
 | 8 | Viewer: `'20240131'`, `60`, `'abc'`, `NULL` | kosong (NULL), tidak error | `excel-like-test.js` |
+| 8a | Viewer: `'2024'`, `2024`, `'61'`, `100000`, `18263`, `73416` | kosong (NULL); pratinjau konversi menghitungnya gagal | `excel-like-test.js` |
 | 9 | Data nyata: `Document Date` di berkas gabungan → `DATE` | 3.874.442 / 3.874.442 terkonversi (2019-02-04 s.d. 2202-12-24) | manual |
 
 Hasil: `excel-import-test.js`, `excel-like-test.js`, `validator-test.js`, `konsultan-test.js` → `RESULT: PASS`. `check-fuses.js` pada `release/win-unpacked/Tad.exe` → `RESULT: PASS`.

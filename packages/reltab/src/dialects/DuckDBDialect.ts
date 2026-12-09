@@ -219,8 +219,9 @@ export class DuckDBDialectClass extends BaseSQLDialect {
   /**
    * MUC: an Excel serial day number stored as text or number (45657 =
    * 2024-12-31, 1900 date system, 45657.5 = noon) as DATE / TIMESTAMP;
-   * anything else NULL. Serials below 61 (Excel's 1900 leap-year bug) and
-   * 8-digit values (20240131) are not read. Fixed template like parseNumberSql.
+   * anything else NULL. Only serials 18264..73415 (1950-01-01..2100-12-31,
+   * the import's SERIAL_DATE_MIN/MAX) are read, so '2024' or 20240131 stay
+   * NULL and the conversion preview counts them. Fixed template like parseNumberSql.
    */
   excelSerialSql(subExpStr: string, asType: "DATE" | "TIMESTAMP"): string {
     const s = `trim(CAST(${subExpStr} AS VARCHAR))`;
@@ -229,7 +230,7 @@ export class DuckDBDialectClass extends BaseSQLDialect {
       asType === "DATE"
         ? `DATE '1899-12-30' + CAST(floor(${n}) AS INTEGER)`
         : `TIMESTAMP '1899-12-30 00:00:00' + to_microseconds(CAST(round(${n} * 86400000000) AS BIGINT))`;
-    return `(CASE WHEN regexp_full_match(${s}, '[0-9]{2,5}(\\.[0-9]+)?') AND ${n} >= 61 THEN ${v} END)`;
+    return `(CASE WHEN regexp_full_match(${s}, '[0-9]{5}(\\.[0-9]+)?') AND ${n} >= 18264 AND ${n} < 73416 THEN ${v} END)`;
   }
 
   static getInstance(): DuckDBDialectClass {

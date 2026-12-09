@@ -376,6 +376,24 @@ const main = async () => {
         [null, null, null],
       ]), JSON.stringify(rS.map((r) => [ds(r.tgl_teks), ds(r.tgl_angka), ds(r.waktu)])));
 
+    // only serials 18264..73415 (1950..2100) are dates: '2024', 2024, '61', 100000 stay empty
+    await driver.runSqlQuery(`
+      CREATE TABLE t_serial2 AS SELECT * FROM (VALUES
+        (1, '45657', 45657), (2, '2024', 2024), (3, '61', 61), (4, '100000', 100000), (5, '18263', 73416)
+      ) v(id, teks, angka)`);
+    const rawS2 = R.tableQuery("t_serial2");
+    const schemaS2 = await dsc.getSchema(rawS2);
+    const qS2 = R.deserializeQueryReq(JSON.stringify({ query: CT.applyColumnTypes(rawS2, schemaS2.columns.slice(), schemaS2,
+      { teks: "DATE", angka: "DATETIME" }) })).query;
+    const rS2 = (await dsc.evalQuery(qS2.sort([["id", true]]))).rowData;
+    check("DATE / DATETIME: numbers outside the serial range become empty",
+      JSON.stringify(rS2.map((r) => [ds(r.teks), ds(r.angka)])) === JSON.stringify([
+        ["2024-12-31T00:00:00", "2024-12-31T00:00:00"], [null, null], [null, null], [null, null], [null, null],
+      ]), JSON.stringify(rS2.map((r) => [ds(r.teks), ds(r.angka)])));
+    const pvS = await CT.previewConversion(dsc, rawS2, schemaS2, "teks", CT.columnTypeChoice("DATE"));
+    check("conversion preview counts '2024' and other out-of-range numbers as failed (H47)",
+      pvS.nonEmpty === 5 && pvS.failed === 4 && pvS.failedSamples.includes("2024"), JSON.stringify(pvS));
+
     const q = CT.applyColumnTypes(raw, qcols, rawSchema, types);
     // goes through the same serialize -> validate -> deserialize path as IPC
     const q2 = R.deserializeQueryReq(JSON.stringify({ query: q })).query;
